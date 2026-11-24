@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "deprocast": {
+      "command": "nucleo/target/debug/deprocast",
+      "args": ["mcp"]
+    }
+  }
+}

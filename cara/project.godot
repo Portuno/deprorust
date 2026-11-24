@@ -1,0 +1,23 @@
+; Engine configuration file.
+; Godot 4 — la cara del primer aliento.
+
+config_version=5
+
+[application]
+
+config/name="Deprocast"
+config/description="Deprocast 1.1"
+run/main_scene="res://main.tscn"
+config/features=PackedStringArray("4.7", "GL Compatibility")
+
+[display]
+
+window/size/viewport_width=980
+window/size/viewport_height=680
+window/size/window_width_override=980
+window/size/window_height_override=680
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"

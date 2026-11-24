@@ -1,0 +1,2307 @@
+/**
+ * Las herramientas de Mastropiero: todo lo que se puede hacer en la plataforma, en forma de funciones
+ * que un modelo puede pedir. Tres familias: lectura, acción y destructiva (esta última exige `confirmado`).
+ * Los agentes de la liga, cuando conversan, reciben solo un subconjunto de lectura.
+ */
+import { capacidades } from '../capacidades.ts'
+import { verAgenda, verDia } from '../dia.ts'
+import { fijarHorario } from '../horario.ts'
+import { verUso } from '../uso.ts'
+import { armarSandbox, espacioDeProyecto, proyectoPorNombre } from '../proyectos.ts'
+import fs from 'node:fs'
+import path from 'node:path'
+import { ATRIBUTOS, CLASE_IDS, CLASES } from '../clases.ts'
+import { fechaLocal, fijarAjuste, type Db } from '../db.ts'
+import { borrarSalud, editarSalud, fijarMetasSalud, leerSalud, listarSalud, registrarSalud, resumenDia, resumenSemana, TIPOS_SALUD } from '../salud.ts'
+import { deshacerAcciones, separarInversa, ultimasDeshacibles, type Inversa } from './deshacer.ts'
+import { resolverPropuesta } from './index.ts'
+import { lineaParaHerramienta } from '../linea.ts'
+import { agenteDeCapas } from '../estudio.ts'
+import { procesarAnotaciones } from '../anotaciones.ts'
+import { crearAprendizaje, listarAprendizajes, prepararRepaso, recursosDe, registrarPractica } from '../aprender.ts'
+import { CATEGORIAS, listarMovimientos, registrarMovimiento, resumenMes, resumenPorProyecto, ritmoMeta } from '../finanzas.ts'
+import { CLASES_PERSONA, desvincularDeProyecto, ESTADOS_PERSONA, grafoPersonas, guardarRelacion, leerPersona, nuevaPersona, personas, VINCULOS, vincularAProyecto } from '../personas.ts'
+import { guardarYo } from '../yo.ts'
+import { archivar, corregir, HORIZONTES, memoriaVigente, recordar, TIPOS_MEMORIA } from '../memoria.ts'
+import { leerJornada, progreso } from '../jornada.ts'
+import {
+  actualizarMision, anotarSideQuest, arrancarRun, asignarMision, avanceDe, cerrarRun, conAvance, crearMision, descartarRun, enCurso, fijarPrincipal,
+  leerRun, listarMisiones, listarPlantillas, listarReportes, marcarSecundaria, misionesDeRun, NIVELES_MISION, prepararRun, principalDe,
+  procesarJugador, proponerPrimarias, rehacerRun, reporteSemana, runActual, semanaDe, type Mision,
+} from '../misiones.ts'
+import { aportes, ayudantesDe, CLASES_AYUDANTE, pedirAportes, quitarAyudante, sumarAyudante } from '../ayudantes.ts'
+import { encolarPregunta, listarPreguntas } from '../preguntas.ts'
+import { curva, prediccionesDe } from '../gemelo.ts'
+import { listarCuentas, listarPublicaciones, redactarPublicaciones } from '../cuentas.ts'
+import { CLASES_VISUAL, ESTILOS, leerArtefacto, listarArtefactos, VOCES } from '../taller.ts'
+import { encolarTaller, pedirVisual } from '../taller-cola.ts'
+import { buscarOportunidades, listarOportunidades, redactarOportunidad } from '../radar.ts'
+import { buscarWeb, hayBuscadorWeb, leerPagina } from '../web.ts'
+import { listarSesiones, momentos as momentosDirecto, sesionActiva } from '../directo.ts'
+import { bandeja, pedidosDeGrupo, resolverLote } from '../sombra.ts'
+import { arrancarBloque, terminarBloque } from '../bloques.ts'
+import { agregarItem, editarItem, entidadPorNombre, escribirHistoria, inventarioDe, inventarioDerivado, leerHistoria, personaje, personaPorNombre, resolverPersonaje, TIPOS_INVENTARIO } from '../personajes.ts'
+import { asientos, especializacion } from '../auditor.ts'
+import { enEspera, leerTarea, pausarIngesta, publicar, reanudarIngesta, tareas } from '../bus.ts'
+import { asegurarFuente, buscar, corregirPieza, esNivel, fuentes, leerPieza, listarPiezas, NIVELES, retirarPieza, type Nivel, type Pieza } from '../corpus.ts'
+import { buscarHibrido } from '../semantica.ts'
+import { compartidas } from '../bitacora.ts'
+import { crearCuaderno, leerCuaderno, listarCuadernos, preguntar, sumarFuentes } from '../cuadernos.ts'
+import { tabla as tablaEconomia } from '../economia.ts'
+import { forjarMejora } from '../fragua.ts'
+import { agregarObra, listarObras } from '../libreria.ts'
+import { brujulaDelDia, leerBrujula } from '../brujula.ts'
+import { perfilDeRendimiento, textoDeRendimiento } from '../rendimiento.ts'
+import { recomendar } from '../mentor.ts'
+import { proponerPuentes } from '../puentes.ts'
+import { deshacer, listarCargas } from '../cargas/index.ts'
+import { coocurrencias, duplicadosProbables, editarEntidad, entidadesPorId, fusionarEntidades, leerEntidad, listarEntidades, moverAlias, noSonLoMismo, resumenEntidades, TIPOS_ENTIDAD } from '../entidades.ts'
+import { cronica, crearProyecto, estadoLiga, ingerir, numeroDeTick, tickUnico } from '../mastropiero.ts'
+import { tokensHoy, topeDiario, usoDelMes } from '../nan.ts'
+import {
+  aceptarPropuesta, crearQuantomo, descartar, leerQuantomo, listarQuantomos, pedirMejora, quantomosDePieza, resumenQuantomos, sellar,
+} from '../quantomos.ts'
+import { alias, bautizar, cambiarEstado, forjar, lapidas, leer, listar, nivel, retirar, type Ficha } from '../roster.ts'
+import { capa } from '../xp.ts'
+import { solicitar } from '../../policy.mjs'
+
+export type Ctx = {
+  db: Db
+  conversacionId: number | null
+  /** Mastropiero pide más herramientas para este turno (pedir_herramientas). */
+  activar?: (grupos: string[]) => string[]
+  /** Para agentes conversando: tope de lectura según su nivel. */
+  lecturaMax?: number
+  /** Inyectado por el motor del chat para no importar en círculo. */
+  hablarConAgente?: (agenteId: string, mensaje: string) => Promise<string>
+  /** Un agente trabajando una misión (plan v26): cuál, quién y las URLs que de verdad volvieron en esta sesión. */
+  mision?: { id: number; agenteId: string; urlsVistas: Set<string>; fin?: boolean; desde?: number; preguntas?: number }
+}
+
+export type Herramienta = {
+  nombre: string
+  descripcion: string
+  parametros: Record<string, unknown>
+  familia: 'lectura' | 'accion' | 'destructiva'
+  ejecutar: (a: any, ctx: Ctx) => unknown | Promise<unknown>
+  resumen?: (a: any, r: any) => string
+}
+
+// ─── formas compactas (lo que ve el modelo) ─────────────────────────────
+
+const recorte = (s: string | null | undefined, n: number) => (s && s.length > n ? s.slice(0, n) + '…' : s ?? '')
+
+function agenteCorto(db: Db, f: Ficha) {
+  return {
+    id: f.id, nombre: f.nombre, clase: f.clase, nivel: nivel(f), xp: f.xp, estado: f.estado, proyecto: f.proyectoId,
+    especializacion: especializacion(db, f.id), motor: f.motor, exitos: f.exitos, fallos: f.fallos, celda: f.celda,
+  }
+}
+
+function piezaCorta(p: Pieza, largo = 280) {
+  return {
+    id: p.id, nivel: `${NIVELES[p.nivel].numero} ${NIVELES[p.nivel].nombre}`, fuente: p.fuente, tipo: p.tipo, titulo: p.titulo,
+    autor: p.autor ?? undefined, fecha: p.fecha?.slice(0, 10) ?? undefined, url: p.url ?? undefined, peso: p.peso ?? undefined,
+    etiquetas: p.etiquetas.length ? p.etiquetas.slice(0, 8) : undefined, extracto: recorte(p.contenido, largo),
+  }
+}
+
+function misionCorta(m: Mision) {
+  return {
+    id: m.id, nivel: m.nivel, titulo: m.titulo, detalle: m.detalle ? recorte(m.detalle, 240) : undefined, estado: m.estado, categoria: m.categoria ?? undefined,
+    semana: m.semana ?? undefined, hora: m.inicio ? `${m.inicio}–${m.fin}` : undefined, vence: m.vence ?? undefined, disparador: m.disparador ?? undefined,
+    asignada_por: m.asignadaPor !== 'jugador' ? m.asignadaPor : undefined, para: m.personaje !== 'jugador' ? m.personaje : undefined, nota: m.feedback ?? undefined,
+  }
+}
+
+/** Un proyecto o persona por nombre o id, para colgarle una misión. */
+function entidadId(db: Db, x: string | number): number | null {
+  try {
+    const k = resolverPersonaje(db, x)
+    return k.startsWith('entidad:') ? Number(k.slice(8)) : null
+  } catch {
+    return null
+  }
+}
+
+const S = (props: Record<string, unknown>, req: string[] = []) => ({ type: 'object', properties: props, required: req })
+const str = (description: string, extra: Record<string, unknown> = {}) => ({ type: 'string', description, ...extra })
+const int = (description: string, extra: Record<string, unknown> = {}) => ({ type: 'integer', description, ...extra })
+const bool = (description: string) => ({ type: 'boolean', description })
+const NIVEL_ENUM = Object.keys(NIVELES)
+
+function exigirConfirmacion(a: { confirmado?: boolean }, que: string) {
+  if (a.confirmado !== true) {
+    return { requiere_confirmacion: true, mensaje: `Esto ${que}. Pedile confirmación explícita al operador y, si dice que sí, volvé a llamar con confirmado=true.` }
+  }
+  return null
+}
+
+// ─── lineamientos ───────────────────────────────────────────────────────
+
+const RAIZ = [path.resolve(import.meta.dirname, '..', '..'), process.cwd()].find((d) => fs.existsSync(path.join(d, 'README.md'))) ?? path.resolve(import.meta.dirname, '..', '..')
+
+export function lineamientos(seccion?: string) {
+  const readme = fs.existsSync(path.join(RAIZ, 'README.md')) ? fs.readFileSync(path.join(RAIZ, 'README.md'), 'utf8') : ''
+  const secciones = readme.split(/\n(?=## )/).map((s) => ({ titulo: (s.match(/^##? (.+)/)?.[1] ?? 'Intro').trim(), texto: s.trim() }))
+  const codigo = fs.readdirSync(path.join(RAIZ, 'src'), { recursive: true }).map(String).filter((f) => f.endsWith('.ts')).sort().map((f) => {
+    const t = fs.readFileSync(path.join(RAIZ, 'src', f), 'utf8')
+    const doc = t.match(/\/\*\*([\s\S]*?)\*\//)?.[1].replace(/^\s*\* ?/gm, '').replace(/\s+/g, ' ').trim() ?? ''
+    return { archivo: `src/${f.replace(/\\/g, '/')}`, lineas: t.split('\n').length, que_hace: recorte(doc, 220) }
+  })
+  if (seccion) {
+    const s = secciones.find((x) => x.titulo.toLowerCase().includes(seccion.toLowerCase()))
+    return s ? { seccion: s.titulo, texto: s.texto } : { error: `No hay sección «${seccion}»`, secciones: secciones.map((x) => x.titulo) }
+  }
+  return { secciones: secciones.map((x) => x.titulo), readme: recorte(readme, 14000), mapa_del_codigo: codigo }
+}
+
+// ─── el catálogo ────────────────────────────────────────────────────────
+
+export const HERRAMIENTAS: Herramienta[] = [
+  // Lectura
+  {
+    nombre: 'estado_general', familia: 'lectura',
+    descripcion: 'Foto de la plataforma: roster por estado, bus, corpus por nivel, quántomos, entidades, cargas, proyectos, tick actual y tokens de NaN del mes.',
+    parametros: S({}),
+    ejecutar: (_, { db }) => {
+      const l = estadoLiga(db)
+      return {
+        tick: numeroDeTick(db), proyectos: l.proyectos, agentes: l.agentes, bus: l.tareas,
+        corpus_por_nivel: l.niveles, quantomos: resumenQuantomos(db), entidades: resumenEntidades(db), caidos: l.lapidas,
+        cargas: listarCargas(db).slice(0, 5).map((c) => ({ id: c.id, archivo: c.archivo, estado: c.estado, piezas: c.resumen?.piezas })),
+        tokens_nan_mes: usoDelMes(db).map((u) => ({ modelo: u.modelo, tokens: u.tokens, cupo: u.cupo })),
+        tokens_hoy: { ...tokensHoy(db), tope_liga: topeDiario(db) || 'sin tope' }, ingesta_en_espera: enEspera(db),
+      }
+    },
+  },
+  {
+    nombre: 'listar_agentes', familia: 'lectura',
+    descripcion: 'Lista el roster de agentes vivos (no los retirados). Filtros opcionales.',
+    parametros: S({ clase: str('Clase', { enum: CLASE_IDS }), estado: str('Estado', { enum: ['prueba', 'activo', 'banca'] }), proyecto: str('id de proyecto') }),
+    ejecutar: (a, { db }) => listar(db, { clase: a.clase, estado: a.estado, proyectoId: a.proyecto }).map((f) => agenteCorto(db, f)),
+  },
+  {
+    nombre: 'ver_agente', familia: 'lectura',
+    descripcion: 'La carta completa de un agente (por id o nombre): atributos, capa, instrucciones y su bitácora reciente.',
+    parametros: S({ id: str('id (GEN-0001) o nombre') }, ['id']),
+    ejecutar: (a, { db }) => {
+      const f = leer(db, a.id)
+      if (!f) return { error: `No existe ${a.id} (puede estar retirado: ver listar_caidos)` }
+      return { ...agenteCorto(db, f), atributos: f.atributos, capa: capa(nivel(f)), instrucciones: f.instrucciones, creador: f.creador,
+        bitacora: asientos(db, { agenteId: f.id, limite: 10 }).map((x) => ({ ok: x.ok, tarea: x.tareaId, decision: recorte(x.decision, 140) })) }
+    },
+  },
+  {
+    nombre: 'listar_caidos', familia: 'lectura', descripcion: 'El cementerio: agentes retirados y por qué.', parametros: S({}),
+    ejecutar: (_, { db }) => lapidas(db).slice(0, 30),
+  },
+  {
+    nombre: 'ver_bus', familia: 'lectura',
+    descripcion: 'Encargos del bus de la liga (tareas de los agentes). Sin estado devuelve los más recientes.',
+    parametros: S({ estado: str('Estado', { enum: ['pendiente', 'asignada', 'hecha', 'fallida'] }), limite: int('Cuántas (máx. 40)') }),
+    ejecutar: (a, { db }) => tareas(db, a.estado, Math.min(a.limite ?? 15, 40)).map((t) => ({
+      id: t.id, clase: t.clase, tipo: t.tipo, estado: t.estado, agente: t.asignadaA, texto: recorte(String(t.payload.texto ?? t.payload.titulo ?? ''), 120), error: t.error ?? undefined,
+    })),
+  },
+  {
+    nombre: 'ver_encargo', familia: 'lectura', descripcion: 'Un encargo del bus completo, con su resultado.', parametros: S({ id: int('id del encargo') }, ['id']),
+    ejecutar: (a, { db }) => {
+      const t = leerTarea(db, a.id)
+      if (!t) return { error: `No existe el encargo ${a.id}` }
+      const r = t.resultado && Array.isArray((t.resultado as any).embedding) ? { ...t.resultado, embedding: `[${(t.resultado as any).embedding.length} dimensiones]` } : t.resultado
+      return { ...t, resultado: r }
+    },
+  },
+  {
+    nombre: 'buscar_corpus', familia: 'lectura',
+    descripcion: 'Busca en el corpus por palabras y por significado (encuentra también lo que dice lo mismo con otras palabras, aunque esté en el medio de una charla larga). Devuelve piezas con id, nivel, extracto y, si lo encontró adentro, el fragmento. Filtros opcionales por nivel, fuente o tipo.',
+    parametros: S({ consulta: str('Qué buscar'), nivel: str('Nivel', { enum: NIVEL_ENUM }), fuente: str('id de fuente'), tipo: str('Tipo', { enum: ['materia', 'referencia', 'ficha', 'lista', 'enlace'] }), dominio: str('Un bloque del corpus (idiomas, productividad, ia…): solo lo etiquetado con ese dominio'), limite: int('Cuántas (máx. 20)') }, ['consulta']),
+    ejecutar: async (a, { db, lecturaMax }) => {
+      const limite = Math.min(a.limite ?? 8, lecturaMax ?? 20)
+      if (a.dominio) { const r = listarPiezas(db, { q: a.consulta, dominio: a.dominio, nivel: a.nivel, limite }); return { total: r.total, piezas: r.piezas.map((p) => piezaCorta(p)) } }
+      if (!a.fuente && !a.tipo) {
+        const ps = await buscarHibrido(db, a.consulta, limite, a.nivel && esNivel(a.nivel) ? [a.nivel as Nivel] : undefined)
+        // Lo encontrado por un pasaje del medio trae ese fragmento: lo que de verdad responde.
+        if (ps.length) return ps.map((p) => ({ ...piezaCorta(p), fragmento: p.fragmento ? recorte(p.fragmento, 900) : undefined, por: p.por }))
+      }
+      const r = listarPiezas(db, { q: a.consulta, nivel: a.nivel, fuente: a.fuente, tipo: a.tipo, limite })
+      return { total: r.total, piezas: r.piezas.map((p) => piezaCorta(p)) }
+    },
+    resumen: (a, r) => `buscó «${a.consulta}» → ${Array.isArray(r) ? r.length : r?.piezas?.length ?? 0} piezas`,
+  },
+  {
+    nombre: 'procesar_anotaciones', familia: 'accion',
+    descripcion: 'Cuando pega un bloque de anotaciones o ideas (a veces marcadas [Confirmado] / [Inferido]): lo guarda como pieza suya y de ahí saca recuerdos (lo confirmado, revisado), propuestas para La Fragua (lo que es funcionalidad de Deprocast, como diseño y con sus restricciones), entidades (las nuevas quedan para su ok) y quántomos. Pasale el texto tal cual.',
+    parametros: S({ texto: str('Las anotaciones, completas y sin cambiar'), fecha: str('YYYY-MM-DD si dice de cuándo son') }, ['texto']),
+    ejecutar: async (a, { db }) => {
+      const r = await procesarAnotaciones(db, a.texto, { fecha: a.fecha || null })
+      return { pieza: r.pieza, recuerdos: r.recuerdos.length, propuestas: r.propuestas.map((p) => `#${p.id} ${p.titulo}${p.sensible ? ' (sensible: pide su ok)' : ''}`), entidades_enlazadas: r.enlazadas.map((e) => e.nombre), entidades_nuevas: r.nuevas.map((e) => e.nombre), quantomos: r.quantomos }
+    },
+    resumen: (_, r) => `procesó tus anotaciones: ${r?.recuerdos ?? 0} recuerdos, ${r?.propuestas?.length ?? 0} propuestas, ${r?.quantomos ?? 0} ideas`,
+  },
+  // ─── La Criba del 72 (plan v36) ───
+  {
+    nombre: 'armar_criba', familia: 'accion',
+    descripcion: 'Le arma una CRIBA DEL 72 (en Aprender → Criba del 72): 72 frases en 36 pares de polos opuestos no evidentes, que él vota del 1 al 6 por instinto, con un ancla en el 1 y otra en el 6. Usala cuando quiera explorar un tema suyo (cómo decide, su relación con algo, un proyecto, una persona) o profundizar una criba que ya votó (padre_id). Tarda un minuto: queda armándose y aparece en su lista.',
+    parametros: S({ tema: str('Sobre qué'), para: str('Qué tiene que iluminar'), ancla1: str('Qué significa el 1 (corto)'), ancla6: str('Qué significa el 6 (corto)'), en_mente: str('Lo que tiene en mente, si lo dijo'), padre_id: int('La criba que profundiza, si es una continuación') }, ['tema']),
+    ejecutar: async (a, { db }) => {
+      const c = await import('../criba72.ts')
+      c.deFondo(`armar-chat-${Date.now()}`, () => c.armarCriba(db, { tema: String(a.tema), para: a.para, ancla1: a.ancla1, ancla6: a.ancla6, enMente: a.en_mente, padreId: a.padre_id ?? null }))
+      return { armando: true, donde: 'Aprender → Criba del 72 (en un minuto aparece en la lista)' }
+    },
+    resumen: (a) => `está armando la criba «${a.tema ?? ''}»`,
+  },
+  {
+    nombre: 'ver_cribas', familia: 'lectura',
+    descripcion: 'Sus cribas del 72: cuántas votó y, con id, el detalle de una (los pares partidos, las tensiones vivas, las zonas frías, los ejes y la lectura si la hay).',
+    parametros: S({ id: int('id de una criba, para ver su detalle') }),
+    ejecutar: async (a, { db }) => {
+      const c = await import('../criba72.ts')
+      if (!a.id) return c.listarCribas(db).map((x) => ({ id: x.id, titulo: x.titulo, grupo: x.grupo, votadas: x.votadas, estado: x.estado, con_lectura: x.conLectura }))
+      const cr = c.leerCriba(db, Number(a.id))
+      if (!cr) return { error: 'No existe esa criba' }
+      const s = c.sesionVigente(db, cr.id)
+      const m = c.metricas(cr, s)
+      const par = (p: (typeof m.pares)[number]) => `${p.tension}: «${p.textoA}» ${p.va} ↔ «${p.textoB}» ${p.vb}`
+      return {
+        titulo: cr.titulo, anclas: `1 = ${cr.a1} · 6 = ${cr.a6}`, votadas: m.votadas, en_mente: s?.enMente ?? null, media: m.media,
+        partidos: m.pares.filter((p) => p.clase === 'partido').map(par), tensiones_vivas: m.pares.filter((p) => p.clase === 'tension').map(par), zonas_frias: m.pares.filter((p) => p.clase === 'fria').map(par),
+        ejes: m.ejes.map((e) => `${e.nombre}: media ${e.media?.toFixed(1) ?? '—'}`), lectura: s?.lectura ? recorte(s.lectura, 2000) : null,
+      }
+    },
+  },
+  // ─── Encargos programados (plan v35, fase 7) ───
+  {
+    nombre: 'programar_encargo', familia: 'accion',
+    descripcion: 'Deja un encargo que hacés SOLO, cada tanto, y del que le mandás el informe (a Hoy, Telegram o WhatsApp; y a su Drive si quiere): «cada lunes a las 9 revisá qué salió sobre X», «todos los días a las 8 resumime los mails importantes», «el 1 de cada mes mirá mis gastos». El pedido, tal como lo harías; el cuándo en castellano («todos los días a las 8», «los lunes y jueves 9:30», «de lunes a viernes a las 8», «cada 6 horas», «el 1 de cada mes a las 10»).',
+    parametros: S({ pedido: str('Qué hacer, completo y concreto'), cuando: str('Cuándo, en castellano'), titulo: str('Un nombre corto'), drive: { type: 'boolean', description: 'Guardar también cada informe en su Drive (Mastropiero/Informes)' } }, ['pedido', 'cuando']),
+    ejecutar: async (a, { db }) => { const p = await (await import('../programados.ts')).crearProgramado(db, { pedido: a.pedido, cuando: a.cuando, titulo: a.titulo, drive: !!a.drive }); return { id: p.id, titulo: p.titulo, cuando: p.cuandoTexto, proximo: p.proximo ? new Date(p.proximo).toLocaleString('es-AR') : null } },
+    resumen: (_, r) => `programó «${r?.titulo ?? ''}» (${r?.cuando ?? ''})`,
+  },
+  {
+    nombre: 'ver_programados', familia: 'lectura',
+    descripcion: 'Sus encargos programados: qué hacen, cuándo, cuándo es el próximo y el último informe (recortado).',
+    parametros: S({}),
+    ejecutar: async (_, { db }) => (await import('../programados.ts')).listarProgramados(db).map((p) => ({ id: p.id, titulo: p.titulo, pedido: recorte(p.pedido, 300), cuando: p.cuandoTexto, activo: p.activo, proximo: p.proximo ? new Date(p.proximo).toLocaleString('es-AR') : null, ultimo: p.ultimo ? new Date(p.ultimo).toLocaleString('es-AR') : null, ultimo_informe: p.resultado ? recorte(p.resultado, 800) : null, error: p.error })),
+  },
+  {
+    nombre: 'cambiar_programado', familia: 'accion',
+    descripcion: 'Cambia un encargo programado (por id): pausarlo o reanudarlo (activo), otro pedido, otro cuándo, o guardar los informes en Drive.',
+    parametros: S({ id: int('id del encargo'), activo: { type: 'boolean', description: 'false = pausado' }, pedido: str('El pedido nuevo'), cuando: str('El cuándo nuevo'), drive: { type: 'boolean', description: 'Informes también a su Drive' } }, ['id']),
+    ejecutar: async (a, { db }) => { const p = (await import('../programados.ts')).cambiarProgramado(db, a.id, { activo: a.activo, pedido: a.pedido, cuando: a.cuando, drive: a.drive }); return { id: p.id, titulo: p.titulo, cuando: p.cuandoTexto, activo: p.activo } },
+    resumen: (_, r) => `cambió «${r?.titulo ?? ''}»`,
+  },
+  // ─── Gmail (plan v35): leer, buscar y dejar borradores (nunca envía) ───
+  {
+    nombre: 'ver_mails', familia: 'lectura',
+    descripcion: 'Su bandeja de Gmail: lo que le llegó estos días (sin promociones, redes ni spam), lo no leído primero, con remitente, asunto y extracto. Para «¿qué me llegó?», «¿tengo algo para contestar?». Si Google no está conectado, decile que lo conecte en Apps conectadas.',
+    parametros: S({ no_leidos: { type: 'boolean', description: 'Solo lo no leído' }, dias: int('De los últimos N días (7 por defecto)'), limite: int('Cuántos (máx. 100)') }),
+    ejecutar: async (a, { db }) => { const { googleConectado } = await import('../google/oauth.ts'); if (!googleConectado(db)) return { error: 'Google no está conectado: se conecta en Apps conectadas.' }; return (await import('../google/gmail.ts')).verMails(db, { noLeidos: !!a.no_leidos, dias: a.dias, limite: a.limite }) },
+    resumen: (_, r) => `miró tu correo → ${r?.no_leidos ?? 0} sin leer`,
+  },
+  {
+    nombre: 'buscar_mails', familia: 'lectura',
+    descripcion: 'Busca en su Gmail entero, en vivo, con la sintaxis de Gmail: from:ana, to:, subject:, "frase exacta", has:attachment, newer_than:30d, older_than:, label:. Devuelve id, remitente, asunto, fecha y extracto; para el texto completo, leer_mail.',
+    parametros: S({ consulta: str('La búsqueda, con la sintaxis de Gmail'), limite: int('Cuántos (máx. 25)') }, ['consulta']),
+    ejecutar: async (a, { db }) => (await import('../google/gmail.ts')).buscarMails(db, a.consulta, a.limite ?? 10),
+    resumen: (a, r) => `buscó en tu Gmail «${a.consulta}» → ${Array.isArray(r) ? r.length : 0}`,
+  },
+  {
+    nombre: 'leer_mail', familia: 'lectura',
+    descripcion: 'Un mail completo de su Gmail (por id, de ver_mails o buscar_mails): remitente, destinatarios, asunto, fecha, texto y link.',
+    parametros: S({ id: str('id del mail') }, ['id']),
+    ejecutar: async (a, { db }) => { const m = await (await import('../google/gmail.ts')).leerMail(db, a.id); return { ...m, cuerpo: recorte(m.cuerpo, 8000) } },
+    resumen: (_, r) => `leyó el mail «${r?.asunto ?? ''}»`,
+  },
+  {
+    nombre: 'borrador_mail', familia: 'accion',
+    descripcion: 'Deja un BORRADOR en su Gmail (nunca lo envía: lo manda él). Para responder, pasá responder_a con el id del mail (va en el mismo hilo, al remitente). Escribilo en SU voz: como escribe él en sus mails (mirá los suyos con buscar_mails «in:sent» si hace falta), corto y directo. Después decile que quedó en Borradores.',
+    parametros: S({ cuerpo: str('El texto del mail, en su voz'), responder_a: str('id del mail al que responde'), para: str('Destinatario (si no es respuesta)'), asunto: str('Asunto (si no es respuesta)') }, ['cuerpo']),
+    ejecutar: async (a, { db }) => (await import('../google/gmail.ts')).crearBorrador(db, { cuerpo: a.cuerpo, responderA: a.responder_a || null, para: a.para, asunto: a.asunto }),
+    resumen: (_, r) => `dejó un borrador para ${r?.para ?? '…'} en tu Gmail`,
+  },
+  {
+    nombre: 'buscar_contacto', familia: 'lectura',
+    descripcion: 'Busca en sus contactos de Google (por nombre, mail, teléfono o trabajo): sus mails, teléfonos, dónde trabaja y su cumpleaños, y si es una de sus personas de Deprocast. Para el mail de alguien antes de un borrador, o un teléfono.',
+    parametros: S({ consulta: str('Nombre, mail, teléfono o empresa'), limite: int('Cuántos (máx. 50)') }, ['consulta']),
+    ejecutar: async (a, { db }) => (await import('../google/contactos.ts')).buscarContactos(db, a.consulta, a.limite ?? 10),
+    resumen: (a, r) => `buscó «${a.consulta}» en tus contactos → ${Array.isArray(r) ? r.length : 0}`,
+  },
+  // ─── Drive y Sheets (plan v35) ───
+  {
+    nombre: 'leer_de_drive', familia: 'lectura',
+    descripcion: 'Lee un archivo de su Google Drive (link o id): un documento, una planilla (como CSV), una presentación, un PDF o un texto. Para buscarlo por nombre, buscar_en_drive.',
+    parametros: S({ archivo: str('Link o id del archivo') }, ['archivo']),
+    ejecutar: async (a, { db }) => { const d = await import('../google/drive.ts'); const r = await d.textoDeArchivo(db, d.idDeArchivo(a.archivo)); return { ...r, texto: recorte(r.texto, 20_000) } },
+    resumen: (_, r) => `leyó «${r?.nombre ?? ''}» de tu Drive`,
+  },
+  {
+    nombre: 'armar_pdf', familia: 'accion',
+    descripcion: 'Arma un PDF (A4, maquetado simple: título, secciones, párrafos, listas, citas y al pie la fecha y el número de página) y se lo manda por el mismo canal por el que habla (WhatsApp o Telegram); en la pantalla queda como archivo en el chat. Para cuando pide un documento, informe, resumen o PDF para leer o mandar. El contenido va en Markdown: «# título», «## sección», «- ítem», «1. ítem», «> cita», «---». Si ya salió por WhatsApp o Telegram, no repitas el contenido: decí en una línea qué le mandaste. Si no salió por ningún canal (está en la pantalla), poné en tu respuesta la «marca» tal cual, para que vea el archivo.',
+    parametros: S({ titulo: str('El título del documento'), contenido: str('El texto en Markdown'), nombre: str('Nombre del archivo, sin .pdf (opcional)') }, ['titulo', 'contenido']),
+    ejecutar: async (a) => {
+      const { pdfDesdeMarkdown } = await import('../pdf.ts')
+      const fecha = new Date().toLocaleDateString('es-AR', { day: 'numeric', month: 'long', year: 'numeric' })
+      const datos = pdfDesdeMarkdown(String(a.contenido), { titulo: String(a.titulo), pie: `Deprocast · ${fecha}`, autor: 'Mastropiero' })
+      const base = String(a.nombre || a.titulo).normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-').slice(0, 60) || 'documento'
+      const nombre = `${base}.pdf`
+      const fs = await import('node:fs')
+      const path = await import('node:path')
+      const { dirAdjuntos } = await import('./adjuntos.ts')
+      fs.mkdirSync(dirAdjuntos(), { recursive: true })
+      const archivo = `${Date.now()}-${base}.pdf`
+      fs.writeFileSync(path.join(dirAdjuntos(), archivo), datos)
+      const paginas = (datos.toString('latin1').match(/\/Type \/Page\b/g) ?? []).length
+      const enviado = await (await import('../telegram.ts')).mandarArchivoAlCanal(datos, nombre).catch((e) => { throw new Error(`Armé el PDF pero no lo pude mandar: ${e instanceof Error ? e.message : e}`) })
+      return { enviado, paginas, nombre, marca: `[archivo:/adjuntos/${archivo}|${nombre}|${paginas} página${paginas === 1 ? '' : 's'}]` }
+    },
+    resumen: (a, r: any) => `armó el PDF «${a.titulo}»${r?.enviado ? ` y lo mandó por ${r.enviado}` : ''}`,
+  },
+  {
+    nombre: 'guardar_en_drive', familia: 'accion',
+    descripcion: 'Guarda un documento en SU carpeta «Mastropiero» de Google Drive (en Documentos, o en una subcarpeta), como Google Doc: un resumen, un plan, un borrador, una lista, lo que él pida o lo que convenga dejarle a mano. Devuelve el link.',
+    parametros: S({ titulo: str('El título del documento'), contenido: str('El texto (puede llevar listas y títulos simples)'), carpeta: str('Subcarpeta dentro de Documentos, opcional') }, ['titulo', 'contenido']),
+    ejecutar: async (a, { db }) => (await import('../google/drive.ts')).guardarDocumento(db, a.titulo, a.contenido, a.carpeta || null),
+    resumen: (a) => `guardó «${a.titulo}» en tu Drive (Mastropiero)`,
+  },
+  {
+    nombre: 'buscar_en_drive', familia: 'lectura',
+    descripcion: 'Busca en su Google Drive por nombre (lo más reciente primero): planillas, documentos, presentaciones, carpetas o PDF. Devuelve id, nombre, tipo y link. Para abrir una planilla, leer_hoja con su id.',
+    parametros: S({ consulta: str('Parte del nombre'), tipo: str('Tipo', { enum: ['planilla', 'documento', 'presentacion', 'carpeta', 'pdf'] }), limite: int('Cuántos (máx. 50)') }, ['consulta']),
+    ejecutar: async (a, { db }) => (await import('../google/sheets.ts')).buscarEnDrive(db, a.consulta, a.tipo || undefined, a.limite ?? 15),
+    resumen: (a, r) => `buscó «${a.consulta}» en tu Drive → ${Array.isArray(r) ? r.length : 0}`,
+  },
+  {
+    nombre: 'leer_hoja', familia: 'lectura',
+    descripcion: 'Lee una planilla de Google Sheets (link o id): sus pestañas y los valores. Sin rango, las primeras 200 filas de la primera pestaña; con rango en notación A1 («\'Gastos\'!A1:F50»).',
+    parametros: S({ hoja: str('Link o id de la planilla'), rango: str('Rango A1, opcional') }, ['hoja']),
+    ejecutar: async (a, { db }) => (await import('../google/sheets.ts')).leerHoja(db, a.hoja, a.rango || undefined),
+    resumen: (_, r) => `leyó la planilla «${r?.titulo ?? ''}» (${r?.valores?.length ?? 0} filas)`,
+  },
+  {
+    nombre: 'escribir_hoja', familia: 'accion',
+    descripcion: 'Escribe en una planilla de Google Sheets: reemplaza el rango (A1) con esas filas. Las fórmulas («=SUMA(B2:B9)») y fechas se escriben como si las tipeara él. Antes de pisar algo que ya tiene datos, leelo y confirmalo con él.',
+    parametros: S({ hoja: str('Link o id'), rango: str('Desde dónde, en A1 (p. ej. «\'Hoja 1\'!B2»)'), valores: { type: 'array', items: { type: 'array', items: { type: ['string', 'number', 'boolean'] } }, description: 'Filas de celdas' } }, ['hoja', 'rango', 'valores']),
+    ejecutar: async (a, { db }) => (await import('../google/sheets.ts')).escribirHoja(db, a.hoja, a.rango, a.valores),
+    resumen: (_, r) => `escribió ${r?.celdas ?? 0} celdas en tu planilla`,
+  },
+  {
+    nombre: 'agregar_filas', familia: 'accion',
+    descripcion: 'Agrega filas al final de una tabla de Google Sheets (no pisa nada): para registros, listas y bitácoras.',
+    parametros: S({ hoja: str('Link o id'), pestana: str('La pestaña (o un rango de la tabla); vacío = la primera'), filas: { type: 'array', items: { type: 'array', items: { type: ['string', 'number', 'boolean'] } }, description: 'Las filas nuevas' } }, ['hoja', 'filas']),
+    ejecutar: async (a, { db }) => { const s = await import('../google/sheets.ts'); return s.agregarFilas(db, a.hoja, a.pestana ? (a.pestana.includes('!') ? a.pestana : `'${a.pestana}'!A1`) : 'A1', a.filas) },
+    resumen: (_, r) => `agregó ${r?.filas ?? 0} filas a tu planilla`,
+  },
+  {
+    nombre: 'crear_hoja', familia: 'accion',
+    descripcion: 'Crea una planilla nueva en su Google Drive, con encabezados y filas si se las pasás (la primera fila = encabezados). Devuelve el link.',
+    parametros: S({ titulo: str('El nombre de la planilla'), filas: { type: 'array', items: { type: 'array', items: { type: ['string', 'number', 'boolean'] } }, description: 'Encabezados y filas, opcional' } }, ['titulo']),
+    ejecutar: async (a, { db }) => (await import('../google/sheets.ts')).crearHoja(db, a.titulo, a.filas ?? []),
+    resumen: (_, r) => `creó la planilla «${r?.titulo ?? ''}»`,
+  },
+  {
+    nombre: 'ver_linea', familia: 'lectura',
+    descripcion: 'Su línea temporal: los eventos con fecha que salen de todo su archivo (lo que pasó y lo que iba a pasar), y la crónica de cada mes. Por rango de fechas, por una persona, proyecto o lugar (id de entidad), o por tema. Para «¿qué pasó en marzo?», «¿cuándo fue la última vez que…?», «¿qué hice con X?».',
+    parametros: S({ desde: str('YYYY-MM-DD o YYYY-MM'), hasta: str('YYYY-MM-DD o YYYY-MM'), entidad: int('id de una persona, proyecto o lugar'), tema: str('Un tema'), tipo: str('pasado | futuro | grabacion', { enum: ['pasado', 'futuro', 'grabacion'] }), limite: int('Cuántos (máx. 150)') }),
+    ejecutar: (a, { db }) => lineaParaHerramienta(db, { desde: a.desde || undefined, hasta: a.hasta || undefined, entidad: a.entidad || undefined, tema: a.tema || undefined, tipo: a.tipo || undefined, limite: a.limite }),
+    resumen: (a, r) => `miró su línea temporal${a.desde || a.hasta ? ` (${a.desde ?? '…'} → ${a.hasta ?? '…'})` : ''} → ${r?.eventos?.length ?? 0} eventos`,
+  },
+  {
+    nombre: 'ver_relaciones', familia: 'lectura',
+    descripcion: 'Con quién se relaciona una persona (o él): las relaciones tipadas (pareja, familia, amistad, trabajo, socios…) con su evidencia, y con quién aparece en sus piezas.',
+    parametros: S({ id: int('id de la persona; vacío = él') }),
+    ejecutar: (a, { db }) => {
+      const g = grafoPersonas(db, { max: 400 })
+      const yo = g.nodos.find((n) => n.clase === 'yo')?.id
+      const id = a.id ?? yo
+      if (!id) return { error: 'Todavía no sé quién sos (marcá tu entidad con «Soy yo»)' }
+      const nombre = new Map(g.nodos.map((n) => [n.id, n.nombre]))
+      return g.aristas.filter((x) => x.a === id || x.b === id).sort((x, y) => Number(y.tipo !== 'aparecen juntas') - Number(x.tipo !== 'aparecen juntas') || y.veces - x.veces).slice(0, 40)
+        .map((x) => ({ con: nombre.get(x.a === id ? x.b : x.a), id: x.a === id ? x.b : x.a, relacion: x.tipo, evidencia: x.nota ? recorte(x.nota, 300) : undefined, veces: x.veces }))
+    },
+  },
+  {
+    nombre: 'leer_pieza', familia: 'lectura',
+    descripcion: 'Una pieza del corpus entera, de a tramos de unos 10.000 caracteres (con sus quántomos y entidades en el primero). Si trae `sigue`, hay más: pedí desde=sigue hasta el final.',
+    parametros: S({ id: int('id de la pieza'), desde: int('Desde qué carácter seguir (el `sigue` del tramo anterior)') }, ['id']),
+    ejecutar: async (a, { db }) => {
+      const p = leerPieza(db, a.id)
+      if (!p) return { error: `No existe la pieza ${a.id}` }
+      const { tramo } = await import('../lector/index.ts')
+      const { extracto: _, ...ficha } = piezaCorta(p, 1)
+      const t = tramo(p.contenido ?? '', a.desde ?? 0)
+      if (t.desde > 0) return { id: p.id, titulo: p.titulo, ...t }
+      return { ...ficha, ...t, meta: p.meta ?? undefined, estado: p.estado,
+        entidades: entidadesPorId(db, p.entidades).map((e) => `${e.tipo}: ${e.nombre}`),
+        quantomos: quantomosDePieza(db, p.id).slice(0, 30).map((q) => ({ id: q.id, texto: q.texto, etapa: q.etapa, peso: q.peso })) }
+    },
+  },
+  {
+    nombre: 'listar_fuentes', familia: 'lectura', descripcion: 'Las fuentes del corpus, con su nivel y cantidad de piezas.', parametros: S({}),
+    ejecutar: (_, { db }) => fuentes(db).map((f) => ({ id: f.id, nombre: f.nombre, nivel: f.nivel, madre: f.padreId, piezas: f.piezas })),
+  },
+  {
+    nombre: 'listar_quantomos', familia: 'lectura',
+    descripcion: 'Quántomos (unidades mínimas de información). Etapas: proto, sellado, propuesta, superado, descartado.',
+    parametros: S({ etapa: str('Etapa', { enum: ['proto', 'sellado', 'propuesta', 'superado', 'descartado'] }), consulta: str('Texto a buscar'), limite: int('Cuántos (máx. 30)') }),
+    ejecutar: (a, { db }) => {
+      const r = listarQuantomos(db, { etapa: a.etapa, q: a.consulta, limite: Math.min(a.limite ?? 15, 30) })
+      return { total: r.total, quantomos: r.quantomos.map((q) => ({ id: q.id, texto: q.texto, etapa: q.etapa, peso: q.peso, version: q.version, pieza: q.piezaId })) }
+    },
+  },
+  {
+    nombre: 'listar_entidades', familia: 'lectura',
+    descripcion: 'Personas, proyectos, agrupaciones, dominios, lugares y conceptos, ordenados por cuántas piezas los mencionan.',
+    parametros: S({ tipo: str('Tipo', { enum: ['persona', 'proyecto', 'agrupacion', 'dominio', 'lugar', 'concepto'] }), consulta: str('Nombre o alias'), limite: int('Cuántas (máx. 40)') }),
+    ejecutar: (a, { db }) => listarEntidades(db, { tipo: a.tipo, q: a.consulta, limite: Math.min(a.limite ?? 20, 40) })
+      .map((e) => ({ id: e.id, tipo: e.tipo, nombre: e.nombre, piezas: e.piezas, alias: e.alias.slice(0, 5) })),
+  },
+  {
+    nombre: 'ver_entidad', familia: 'lectura',
+    descripcion: 'Una entidad: notas, alias, con quién aparece y las piezas que la mencionan.',
+    parametros: S({ id: int('id de la entidad') }, ['id']),
+    ejecutar: (a, { db }) => {
+      const e = leerEntidad(db, a.id)
+      if (!e) return { error: `No existe la entidad ${a.id}` }
+      return { ...e, aparece_con: coocurrencias(db, e.id, 10).map((x) => ({ id: x.id, tipo: x.tipo, nombre: x.nombre, piezas_compartidas: x.compartidas })),
+        piezas: listarPiezas(db, { entidad: e.id, limite: 12 }).piezas.map((p) => piezaCorta(p, 160)) }
+    },
+  },
+  {
+    nombre: 'listar_cargas', familia: 'lectura', descripcion: 'Las cargas de archivos: qué entró, cuándo y en qué estado.', parametros: S({}),
+    ejecutar: (_, { db }) => listarCargas(db).map((c) => ({ id: c.id, archivo: c.archivo, importador: c.importador, estado: c.estado, fuente: c.fuenteId, resumen: c.resumen })),
+  },
+  {
+    nombre: 'ver_cronica', familia: 'lectura', descripcion: 'Los últimos eventos de la liga, tick por tick.', parametros: S({ limite: int('Cuántos (máx. 80)') }),
+    ejecutar: (a, { db }) => cronica(db, Math.min(a.limite ?? 30, 80)),
+  },
+  {
+    nombre: 'leer_lineamientos', familia: 'lectura',
+    descripcion: 'Tus propios lineamientos: el README de Deprocast 1.0 (diseño, reglas, clases, corpus, quántomos) y un mapa del código. Usalo para explicar la plataforma o proponer mejoras.',
+    parametros: S({ seccion: str('Título (o parte) de una sección del README; vacío trae todo') }),
+    ejecutar: (a) => lineamientos(a.seccion),
+  },
+  {
+    nombre: 'que_puede_deprocast', familia: 'lectura',
+    descripcion: 'Qué puede hacer Deprocast hoy (Telegram con notas de voz y fotos, links, agenda, runs, plan, salud, plata, cargas, Takeout, cuadernos, taller, liga…). Consultalo ANTES de decir que algo no existe o no se puede.',
+    parametros: S({ tema: str('De qué (ej.: «audio por telegram», «calendario»); vacío trae todo') }),
+    ejecutar: (a) => capacidades(String(a.tema ?? '')).map((c) => `${c.area}: ${c.que}`),
+  },
+  {
+    nombre: 'pedir_herramientas', familia: 'lectura',
+    descripcion: 'Suma herramientas para este turno. Tenés a mano lo de todos los días; para lo demás pedí el grupo: liga (agentes, encargos, ticks, propuestas, La Fragua), corpus (fuentes, cargas, quántomos, entidades, ingerir), misiones (primarias, runs, reportes, ayudantes, personajes, inventario), vida (personas, plata, salud, plan, aprendizaje, bitácora, gemelo, brújula, preguntas), programados (encargos que hacés solo cada tanto, con informe), correo (su Gmail: leer, buscar, borradores), drive (buscar y leer en su Drive, guardar documentos en su carpeta Mastropiero; leer, escribir y crear planillas), web (buscar en internet, leer y guardar links, radar), crear (cuadernos, librería, taller, cuentas, Directo).',
+    parametros: S({ grupos: { type: 'array', items: { type: 'string', enum: ['liga', 'corpus', 'misiones', 'vida', 'correo', 'drive', 'programados', 'web', 'crear', 'grafo', 'observatorio'] }, description: 'Uno o varios grupos' } }, ['grupos']),
+    ejecutar: (a, ctx) => ({ activadas: ctx.activar?.(Array.isArray(a.grupos) ? a.grupos.map(String) : []) ?? [] }),
+    resumen: (a) => `sumó herramientas de ${Array.isArray(a.grupos) ? a.grupos.join(', ') : '…'}`,
+  },
+  {
+    nombre: 'ver_proyecto', familia: 'lectura',
+    descripcion: 'El espacio de un proyecto: con quién y qué aparece, lo último del corpus, su historia del archivo (Takeout), misiones, agentes de la liga y ayudantes, cuadernos, plata y oportunidades.',
+    parametros: S({ proyecto: str('Nombre (o alias) del proyecto, o id de la entidad') }, ['proyecto']),
+    ejecutar: (a, { db }) => { const id = proyectoPorNombre(db, a.proyecto); return id ? espacioDeProyecto(db, id) : { error: `No encuentro el proyecto «${a.proyecto}» entre las entidades` } },
+  },
+  {
+    nombre: 'armar_sandbox', familia: 'accion',
+    descripcion: 'Arma el sandbox de un proyecto: lee su espacio y propone los agentes de la liga que le faltan y 3 a 5 encargos listos. No forja ni publica: se los mostrás y él aprueba cuáles (forjar_agente con proyecto, publicar_encargo). Si el proyecto no está en la liga, lo crea con su gerente.',
+    parametros: S({ proyecto: str('Nombre (o alias) del proyecto, o id de la entidad') }, ['proyecto']),
+    ejecutar: async (a, { db }) => { const id = proyectoPorNombre(db, a.proyecto); return id ? armarSandbox(db, id) : { error: `No encuentro el proyecto «${a.proyecto}» entre las entidades` } },
+    resumen: (a) => `armó el sandbox de ${a.proyecto}`,
+  },
+  {
+    nombre: 'ver_dia', familia: 'lectura',
+    descripcion: 'Su día entero con la fuente de cada cosa: su agenda (calendario), su horario fijo (el trabajo), la run, las primarias, el plan (tareas, hábitos, atrasadas con el día en que vencían) y side quests con fecha. Usalo SIEMPRE antes de hablar de qué tiene o qué hace un día.',
+    parametros: S({ fecha: str('YYYY-MM-DD; vacío = hoy') }),
+    ejecutar: (a, { db }) => verDia(db, /^\d{4}-\d{2}-\d{2}$/.test(String(a.fecha ?? '')) ? a.fecha : undefined),
+  },
+  {
+    nombre: 'ver_agenda', familia: 'lectura', descripcion: 'Su calendario y su horario fijo de varios días (hasta 14), con el día de la semana.',
+    parametros: S({ desde: str('YYYY-MM-DD; vacío = hoy'), hasta: str('YYYY-MM-DD; vacío = el mismo día') }),
+    ejecutar: (a, { db }) => verAgenda(db, /^\d{4}-\d{2}-\d{2}$/.test(String(a.desde ?? '')) ? a.desde : undefined, a.hasta),
+  },
+  {
+    nombre: 'fijar_horario', familia: 'accion',
+    descripcion: 'Guarda su horario fijo (el trabajo, una clase semanal): bloques por día de la semana que las runs no pisan. Reemplaza el anterior entero; lista vacía lo borra. Días: 0 = domingo … 6 = sábado.',
+    parametros: S({ bloques: { type: 'array', description: 'Los bloques', items: { type: 'object', properties: { dias: { type: 'array', items: { type: 'integer' } }, desde: str('HH:MM'), hasta: str('HH:MM'), que: str('Qué es (Trabajo, Clase…)') }, required: ['dias', 'desde', 'hasta'] } } }, ['bloques']),
+    ejecutar: (a, { db }) => ({ horario: fijarHorario(db, Array.isArray(a.bloques) ? a.bloques : []) }),
+    resumen: (a) => `guardó tu horario fijo (${Array.isArray(a.bloques) ? a.bloques.length : 0} bloques)`,
+  },
+  {
+    nombre: 'ver_uso', familia: 'lectura', descripcion: 'Qué usa de verdad de Deprocast: vistas que abre, herramientas que le corrés, comandos de Telegram y el rastro de cada módulo (runs, salud, plata, plan, prácticas, Directo, cargas…). Para rankear funciones con datos. Trae también la velocidad del chat (cuánto tardás en contestar, por tipo de turno, y en qué se va el tiempo): si te pregunta por qué tardás, mirá eso.',
+    parametros: S({ dias: int('Período en días (por defecto 30)') }),
+    ejecutar: async (a, { db }) => ({ ...verUso(db, Number(a.dias) || 30), velocidad_del_chat: (await import('../perfil.ts')).velocidadChat(db, Math.min(Number(a.dias) || 7, 30)) }),
+  },
+  {
+    nombre: 'listar_propuestas', familia: 'lectura', descripcion: 'Las propuestas de mejora a la plataforma ya registradas y su estado.', parametros: S({}),
+    ejecutar: (_, { db }) => db.prepare('SELECT id, titulo, area, prioridad, estado FROM propuestas ORDER BY id DESC LIMIT 40').all(),
+  },
+  {
+    nombre: 'resolver_propuestas', familia: 'accion',
+    descripcion: 'Cierra propuestas de La Fragua cuando él lo dice: «hecha» si ya se resolvió (queda como forjada), «descartada» si no va, «fragua» para mandarla a forjar primero.',
+    parametros: S({ ids: { type: 'array', items: { type: 'integer' }, description: 'ids de las propuestas' }, estado: str('Qué hacer', { enum: ['hecha', 'descartada', 'fragua'] }) }, ['ids', 'estado']),
+    ejecutar: (a, { db }) => {
+      const hechas: number[] = []
+      const errores: string[] = []
+      for (const id of a.ids ?? []) {
+        try { resolverPropuesta(db, Number(id), a.estado === 'fragua' ? 'aceptada' : a.estado); hechas.push(Number(id)) } catch (e) { errores.push(e instanceof Error ? e.message : String(e)) }
+      }
+      return { estado: a.estado, propuestas: hechas, errores: errores.length ? errores : undefined }
+    },
+    resumen: (a, r) => `${a.estado === 'hecha' ? 'marcó como hechas' : a.estado === 'descartada' ? 'descartó' : 'mandó a La Fragua'} ${(r?.propuestas ?? []).map((x: number) => `#${x}`).join(', ') || 'ninguna'}`,
+  },
+  {
+    nombre: 'leer_memoria', familia: 'lectura',
+    descripcion: 'Lo que sabés del operador: hechos, metas, preferencias, sueños y visión, con fecha. Filtrable por tipo u horizonte (castillo, campamento, trinchera).',
+    parametros: S({ tipo: str('Tipo', { enum: [...TIPOS_MEMORIA] }), horizonte: str('Horizonte', { enum: [...HORIZONTES] }) }),
+    ejecutar: (a, { db }) => memoriaVigente(db, { tipo: a.tipo, horizonte: a.horizonte, limite: 120 }).map((r) => ({ id: r.id, fecha: r.fecha, tipo: r.tipo, horizonte: r.horizonte, texto: r.texto })),
+  },
+  {
+    nombre: 'ver_personaje', familia: 'lectura',
+    descripcion: 'La ficha de un personaje: historia, inventario y misiones. Personaje: «jugador» (el operador; también es una entidad persona del corpus, con su nombre y alias), «mastropiero», un agente (id o nombre) o una entidad (id o nombre exacto).',
+    parametros: S({ personaje: str('jugador | mastropiero | id o nombre de agente | id o nombre de entidad') }),
+    ejecutar: (a, { db }) => {
+      const k = resolverPersonaje(db, a.personaje)
+      const h = leerHistoria(db, k)
+      return {
+        personaje: personaje(db, k), historia: h.texto ?? h.derivada, elementos: h.elementos, historia_sugerida: h.sugerencia ?? undefined,
+        inventario: [...inventarioDe(db, k, { conSugeridos: true }).map((i) => ({ id: i.id, tipo: i.tipo, nombre: i.nombre, detalle: i.detalle ?? undefined, valor: i.valor ?? undefined, unidad: i.unidad ?? undefined, url: i.url ?? undefined, sugerido: i.estado === 'sugerido' || undefined })),
+          ...inventarioDerivado(db, k)],
+        principal: principalDe(db, k) ? misionCorta(principalDe(db, k)!) : null,
+        misiones_abiertas: listarMisiones(db, { personaje: k, abiertas: true, limite: 30 }).filter((m) => m.nivel !== 'principal' && m.nivel !== 'secundaria').map(misionCorta),
+      }
+    },
+  },
+  {
+    nombre: 'ver_misiones', familia: 'lectura',
+    descripcion: 'Misiones con filtros. Sin filtros: las del jugador abiertas. Niveles: principal, primaria (las de la semana), secundaria (bandas de runs), terciaria (side quests). «asignadas_por_mi» trae lo que el jugador les encargó a otros.',
+    parametros: S({ personaje: str('Por defecto el jugador'), nivel: str('Nivel', { enum: [...NIVELES_MISION] }), semana: str('2026-W41; «actual» para esta semana'), abiertas: bool('Solo sugeridas y activas'), asignadas_por_mi: bool('Lo que el jugador asignó a otros') }),
+    ejecutar: (a, { db }) => {
+      const semana = a.semana === 'actual' ? semanaDe() : a.semana
+      const ms = a.asignadas_por_mi
+        ? listarMisiones(db, { asignadaPor: 'jugador', excluirPersonaje: 'jugador', abiertas: a.abiertas ?? true })
+        : listarMisiones(db, { personaje: resolverPersonaje(db, a.personaje), nivel: a.nivel, semana, abiertas: a.abiertas ?? !semana, limite: 80 })
+      return conAvance(db, ms).map((m) => ({ ...misionCorta(m), progreso: m.avance.progreso, bandas_hechas: m.avance.bandas.hechas || undefined }))
+    },
+  },
+  {
+    nombre: 'ver_run', familia: 'lectura',
+    descripcion: 'La run viva (en curso o propuesta de hoy) o una por id: su pedido, sus bandas con estado y nota, y la que toca ahora.',
+    parametros: S({ id: int('id de la run; vacío = la viva') }),
+    ejecutar: (a, { db }) => {
+      const run = a.id ? leerRun(db, a.id) : runActual(db)
+      if (!run) return { sin_run: true, plantillas: listarPlantillas(db).map((p) => p.nombre) }
+      const v = enCurso(db)
+      return {
+        id: run.id, estado: run.estado, fecha: run.fecha, de: run.inicio, a: run.fin, resumen: run.resumen, pedido: { ...run.pedido, incluir: run.pedido.incluir?.map((e) => e.nombre) },
+        agentes: run.agentes.map((x) => x.nombre), ahora: v?.run.id === run.id ? v.actual?.titulo ?? 'entre bandas' : undefined,
+        bandas: misionesDeRun(db, run.id).map((m) => ({ id: m.id, hora: `${m.inicio}–${m.fin}`, titulo: m.titulo, estado: m.estado, nota: m.feedback ?? undefined })),
+      }
+    },
+  },
+  {
+    nombre: 'ver_reportes', familia: 'lectura', descripcion: 'Los reportes recientes: por hora, por run y de la semana.',
+    parametros: S({ tipo: str('hora | run | semana', { enum: ['hora', 'run', 'semana'] }) }),
+    ejecutar: (a, { db }) => listarReportes(db, { tipo: a.tipo, limite: 8 }).map((r) => ({ id: r.id, tipo: r.tipo, cuando: new Date(r.creadoEn).toLocaleString('es-AR'), texto: recorte(r.texto, 1500) })),
+  },
+
+  // Acción
+  {
+    nombre: 'forjar_agente', familia: 'accion',
+    descripcion: `Crea un agente nuevo (entra en prueba). Clases: ${CLASE_IDS.join(', ')}. Atributos (reparto de hasta 6 puntos extra sobre la base, tope 6 cada uno): ${ATRIBUTOS.map((a) => `${a.id} (${a.efecto})`).join('; ')}. Un ejecutivo necesita motor funcion:<nombre>.`,
+    parametros: S({
+      clase: str('Clase', { enum: CLASE_IDS }), instrucciones: str('Qué hace y cómo, en una o dos oraciones'),
+      reparto: { type: 'object', description: 'Puntos extra por atributo', properties: Object.fromEntries(ATRIBUTOS.map((a) => [a.id, int(a.nombre)])) },
+      motor: str('local | nan | llm | funcion:<n>; vacío = el de por defecto'), proyecto: str('id de proyecto, si es de la casa'), celda: int('Celda de la Matriz 72 (1–72)'),
+    }, ['clase']),
+    ejecutar: (a, { db }) => {
+      const f = forjar(db, { clase: a.clase, instrucciones: a.instrucciones, reparto: a.reparto, motor: a.motor || undefined, proyectoId: a.proyecto || null, celda: a.celda || null, creador: 'mastropiero' })
+      return { forjado: agenteCorto(db, f), atributos: f.atributos, nota: 'Entra en prueba: 3 éxitos y juega, 3 fallos y se retira.' }
+    },
+    resumen: (a, r) => (r?.forjado ? `forjó ${r.forjado.id} (${CLASES[a.clase as keyof typeof CLASES]?.nombre ?? a.clase})` : 'intentó forjar'),
+  },
+  {
+    nombre: 'proponer_nombres', familia: 'lectura',
+    descripcion: 'Antes de bautizar a un agente (nivel 3 o más): propone 6 nombres con su puntaje (0–10), el motivo de cada uno y el criterio con que los comparó. Mostrale la lista y el criterio, no solo el ganador.',
+    parametros: S({ id: str('Designación del agente (ej. GEN-0016)') }, ['id']),
+    ejecutar: async (a, { db }) => (await import('../bautizo.ts')).proponerNombres(db, String(a.id ?? a.agente ?? '').trim().toUpperCase()),
+  },
+  {
+    nombre: 'bautizar_agente', familia: 'accion', descripcion: 'Pone nombre a un agente de nivel 3 o más. Si no hay nombres propuestos, primero proponer_nombres. Devuelve por qué ganó ese nombre: decíselo.',
+    parametros: S({ id: str('Designación del agente (ej. GEN-0016)'), nombre: str('Nombre único') }, ['id', 'nombre']),
+    ejecutar: async (a, { db }) => {
+      // El modelo a veces la manda como «agente» (Fragua #167): se acepta cualquiera de las dos, y sin ninguna, un error claro.
+      const id = String(a.id ?? a.agente ?? a.designacion ?? '').trim().toUpperCase()
+      if (!id) throw new Error('Falta la designación del agente (por ejemplo GEN-0016)')
+      if (!leer(db, id)) throw new Error(`No existe el agente ${id}`)
+      if (!String(a.nombre ?? '').trim()) throw new Error('Falta el nombre')
+      const r = (await import('../bautizo.ts')).bautizarConCriterio(db, id, String(a.nombre).trim())
+      // Fragua #175: decile por qué ese nombre (y contra cuáles compitió), no solo cuál.
+      return { ...agenteCorto(db, leer(db, id)!), por_que: r.porQue, candidatos: r.candidatos.slice(0, 6) }
+    },
+    resumen: (a) => `bautizó ${a.id ?? a.agente} como ${a.nombre}`,
+  },
+  {
+    nombre: 'crear_proyecto', familia: 'accion', descripcion: 'Crea un proyecto; nace con su gerente.',
+    parametros: S({ nombre: str('Nombre del proyecto') }, ['nombre']),
+    ejecutar: (a, { db }) => {
+      const r = crearProyecto(db, a.nombre)
+      return { proyecto: r.id, gerente: r.gerente.id }
+    },
+    resumen: (a, r) => `creó el proyecto ${a.nombre}${r?.gerente ? ` con ${r.gerente}` : ''}`,
+  },
+  {
+    nombre: 'publicar_encargo', familia: 'accion',
+    descripcion: 'Publica un encargo en el bus de la liga para una clase de agente. Se corre en el próximo tick. Crawler necesita url; auditor puede llevar agente_objetivo. (Las misiones del jugador o de las personas van con crear_mision.)',
+    parametros: S({ clase: str('Clase', { enum: CLASE_IDS }), texto: str('El encargo'), proyecto: str('id de proyecto'), dominio: str('Dominio'), url: str('URL (crawler)'), agente_objetivo: str('Agente a auditar') }, ['clase', 'texto']),
+    ejecutar: (a, { db }) => {
+      const payload: Record<string, unknown> = { texto: a.texto }
+      if (a.url) payload.url = a.url
+      if (a.agente_objetivo) payload.agenteId = a.agente_objetivo
+      const t = publicar(db, { clase: a.clase, payload, publicadaPor: 'mastropiero', proyectoId: a.proyecto || null, dominio: a.dominio || null })
+      return { encargo: t.id, clase: t.clase, estado: t.estado }
+    },
+    resumen: (a, r) => `publicó el encargo #${r?.encargo ?? '?'} para ${a.clase}`,
+  },
+  {
+    nombre: 'correr_ticks', familia: 'accion',
+    descripcion: 'Hace correr la liga: purga → reparte → corre. Devuelve los eventos. Más de 3 ticks requiere confirmación.',
+    parametros: S({ n: int('Cuántos ticks (1–10)'), confirmado: bool('true solo si el operador confirmó más de 3') }),
+    ejecutar: async (a, { db }) => {
+      const n = Math.max(1, Math.min(a.n ?? 1, 10))
+      if (n > 3) {
+        const c = exigirConfirmacion(a, `corre ${n} ticks (puede gastar tokens)`)
+        if (c) return c
+      }
+      const salida: { tick: number; eventos: string[] }[] = []
+      for (let i = 0; i < n; i++) {
+        const ev = await tickUnico(db)
+        salida.push({ tick: numeroDeTick(db), eventos: ev.map((e) => `${e.tipo}: ${e.texto}`) })
+      }
+      return salida
+    },
+    resumen: (a, r) => (Array.isArray(r) ? `corrió ${r.length} tick${r.length === 1 ? '' : 's'} (${r.reduce((s, t) => s + t.eventos.length, 0)} eventos)` : 'pidió confirmación para correr ticks'),
+  },
+  {
+    nombre: 'ingerir', familia: 'accion',
+    descripcion: 'Agrega una pieza al corpus y arranca su pipeline. Nivel: propia (del operador), primaria (obra de un tercero), investigacion (síntesis o curación), generada (de un modelo).',
+    parametros: S({ nivel: str('Nivel', { enum: NIVEL_ENUM }), titulo: str('Título'), contenido: str('Texto'), fuente: str('id de fuente (por defecto operador)'), tipo: str('materia | referencia', { enum: ['materia', 'referencia'] }), autor: str('Autor'), url: str('URL'), dominio: str('Dominio') }, ['nivel', 'titulo', 'contenido']),
+    ejecutar: (a, { db }) => {
+      const r = ingerir(db, { fuente: a.fuente || (a.nivel === 'generada' ? 'agentes' : 'operador'), nivel: a.nivel, tipo: a.tipo, titulo: a.titulo, contenido: a.contenido, autor: a.autor, url: a.url, dominio: a.dominio })
+      return { pieza: r.corpusId, mision_extractor: r.tarea.id }
+    },
+    resumen: (a, r) => `ingirió «${recorte(a.titulo, 40)}» → pieza #${r?.pieza ?? '?'}`,
+  },
+  {
+    nombre: 'crear_fuente', familia: 'accion', descripcion: 'Crea una fuente nueva para el corpus.',
+    parametros: S({ nombre: str('Nombre'), nivel: str('Nivel por defecto', { enum: NIVEL_ENUM }), madre: str('id de la fuente madre (ej. deprocast-0.7)'), descripcion: str('Qué entra por acá') }, ['nombre', 'nivel']),
+    ejecutar: (a, { db }) => asegurarFuente(db, { nombre: a.nombre, nivel: a.nivel, padreId: a.madre || null, descripcion: a.descripcion }),
+    resumen: (a) => `creó la fuente ${a.nombre}`,
+  },
+  {
+    nombre: 'crear_quantomo', familia: 'accion', descripcion: 'Registra un quántomo proto (una afirmación atómica), opcionalmente colgado de una pieza.',
+    parametros: S({ texto: str('La afirmación'), pieza: int('id de la pieza de la que sale') }, ['texto']),
+    ejecutar: (a, { db }) => ({ quantomo: crearQuantomo(db, { texto: a.texto, piezaId: a.pieza ?? null, etapa: 'proto', procedencia: 'chat con Mastropiero' }) }),
+    resumen: (_, r) => `registró el quántomo proto #${r?.quantomo}`,
+  },
+  {
+    nombre: 'sellar_quantomo', familia: 'accion', descripcion: 'Sella un quántomo proto con un peso de 1 a 12. Solo cuando el operador dio el peso.',
+    parametros: S({ id: int('id'), peso: int('1 a 12') }, ['id', 'peso']),
+    ejecutar: (a, { db }) => (sellar(db, a.id, a.peso), leerQuantomo(db, a.id)),
+    resumen: (a) => `selló el quántomo #${a.id} con peso ${a.peso}`,
+  },
+  {
+    nombre: 'pedir_mejora_quantomo', familia: 'accion', descripcion: 'Le encarga a un generativo una versión mejor de un quántomo; vuelve como propuesta.',
+    parametros: S({ id: int('id'), instruccion: str('Qué mejorar') }, ['id']),
+    ejecutar: (a, { db }) => ({ mision: pedirMejora(db, a.id, a.instruccion ?? '').id }),
+    resumen: (a, r) => `pidió mejorar el quántomo #${a.id} (misión #${r?.mision})`,
+  },
+  {
+    nombre: 'resolver_propuesta_quantomo', familia: 'accion', descripcion: 'Acepta o descarta una versión propuesta de un quántomo. Solo por decisión del operador.',
+    parametros: S({ id: int('id de la propuesta'), accion: str('aceptar | descartar', { enum: ['aceptar', 'descartar'] }), peso: int('Peso, si quiere cambiarlo') }, ['id', 'accion']),
+    ejecutar: (a, { db }) => (a.accion === 'aceptar' ? aceptarPropuesta(db, a.id, a.peso ?? null) : descartar(db, a.id), leerQuantomo(db, a.id)),
+    resumen: (a) => `${a.accion === 'aceptar' ? 'aceptó' : 'descartó'} la propuesta #${a.id}`,
+  },
+  {
+    nombre: 'hablar_con_agente', familia: 'accion',
+    descripcion: 'Le habla a un agente de la liga y devuelve su respuesta. El agente contesta desde su oficio y puede leer el corpus según su nivel.',
+    parametros: S({ id: str('id o nombre del agente'), mensaje: str('Qué decirle o preguntarle') }, ['id', 'mensaje']),
+    ejecutar: async (a, ctx) => {
+      if (!ctx.hablarConAgente) return { error: 'Conversación entre agentes no disponible acá' }
+      const f = leer(ctx.db, a.id)
+      if (!f) return { error: `No existe ${a.id}` }
+      return { agente: alias(f), respuesta: await ctx.hablarConAgente(f.id, a.mensaje) }
+    },
+    resumen: (a) => `habló con ${a.id}`,
+  },
+  {
+    nombre: 'proponer_mejora', familia: 'accion',
+    descripcion: 'Registra una propuesta de mejora a la plataforma (código, diseño, reglas). Queda abierta para que el operador la acepte o la descarte; no se aplica sola.',
+    parametros: S({ titulo: str('Título corto'), detalle: str('Qué cambiar, por qué y cómo, concreto'), area: str('liga | forja | corpus | quantomos | entidades | chat | pantalla | motores | otro'), prioridad: str('alta | media | baja', { enum: ['alta', 'media', 'baja'] }) }, ['titulo', 'detalle']),
+    ejecutar: (a, { db, conversacionId }) => {
+      const r = db.prepare(`INSERT INTO propuestas (titulo, detalle, area, prioridad, estado, conversacion_id, creada_en) VALUES (?, ?, ?, ?, 'abierta', ?, ?)`)
+        .run(a.titulo, a.detalle, a.area ?? null, a.prioridad ?? 'media', conversacionId, Date.now())
+      return { propuesta: Number(r.lastInsertRowid), estado: 'abierta' }
+    },
+    resumen: (a, r) => `propuso la mejora #${r?.propuesta}: ${recorte(a.titulo, 50)}`,
+  },
+
+  {
+    nombre: 'recordar', familia: 'accion',
+    descripcion: 'Guarda algo del operador en tu memoria (hecho, meta, preferencia, sueño, visión o corrección). La memoria ya se escribe sola con lo que te cuenta: usalo cuando te pida que te acuerdes de algo.',
+    parametros: S({ texto: str('Una oración en tercera persona («Quiere…», «Prefiere…»)'), tipo: str('Tipo', { enum: [...TIPOS_MEMORIA] }), horizonte: str('Para metas: castillo (años), campamento (meses), trinchera (días)', { enum: [...HORIZONTES] }) }, ['texto', 'tipo']),
+    ejecutar: (a, { db, conversacionId }) => {
+      const antes = (db.prepare('SELECT COALESCE(MAX(id), 0) AS n FROM memoria').get() as { n: number }).n
+      const r = recordar(db, { texto: a.texto, tipo: a.tipo, horizonte: a.horizonte, origen: conversacionId, creadaPor: 'mastropiero', revisada: true })
+      return { recuerdo: r.id, texto: r.texto, _deshacer: r.id > antes ? { tabla: 'memoria', id: r.id } : null }
+    },
+    resumen: (a) => `recordó: ${recorte(a.texto, 60)}`,
+  },
+  {
+    nombre: 'corregir_memoria', familia: 'accion', descripcion: 'Corrige un recuerdo cuando el operador te corrige. La versión vieja queda como corregida.',
+    parametros: S({ id: int('id del recuerdo'), texto: str('El texto corregido'), tipo: str('Tipo', { enum: [...TIPOS_MEMORIA] }), horizonte: str('Horizonte', { enum: [...HORIZONTES] }) }, ['id']),
+    ejecutar: (a, { db }) => corregir(db, a.id, { texto: a.texto, tipo: a.tipo, horizonte: a.horizonte }, 'mastropiero'),
+    resumen: (a) => `corrigió un recuerdo${a.texto ? `: ${recorte(a.texto, 50)}` : ''}`,
+  },
+  {
+    nombre: 'escribir_historia', familia: 'accion',
+    descripcion: 'Escribe la historia (trasfondo, origen, elementos base) de un personaje. Para el jugador entra como sugerencia que él acepta, salvo que te la haya dictado.',
+    parametros: S({ personaje: str('jugador | mastropiero | agente | entidad'), texto: str('La historia, en prosa'), elementos: { type: 'array', items: { type: 'string' }, description: 'Rasgos y elementos base, cortos' }, dictada: bool('true si el texto es lo que él te dijo tal cual') }, ['texto']),
+    ejecutar: (a, { db }) => {
+      const k = resolverPersonaje(db, a.personaje)
+      const h = escribirHistoria(db, k, { texto: a.texto, elementos: a.elementos }, { sugerida: k === 'jugador' && !a.dictada })
+      return { personaje: k, sugerida: !!h.sugerencia }
+    },
+    resumen: (a, r) => (r?.sugerida ? `sugirió una historia para ${a.personaje ?? 'el jugador'}` : `escribió la historia de ${a.personaje ?? 'el jugador'}`),
+  },
+  {
+    nombre: 'inventario_agregar', familia: 'accion',
+    descripcion: `Suma algo al inventario de un personaje. Tipos: ${TIPOS_INVENTARIO.join(', ')} (presencia = sitios web, redes, canales). Si ya está, lo actualiza.`,
+    parametros: S({ personaje: str('Por defecto el jugador'), tipo: str('Tipo', { enum: [...TIPOS_INVENTARIO] }), nombre: str('Qué es'), detalle: str('Detalle'), valor: { type: 'number', description: 'Número, si hay (plata, seguidores…)' }, unidad: str('€, USD, seguidores…'), url: str('Link, si es presencia') }, ['tipo', 'nombre']),
+    ejecutar: (a, { db }) => {
+      const k = resolverPersonaje(db, a.personaje)
+      const i = agregarItem(db, k, a, { fuente: 'mastropiero' })
+      return { item: i.id, personaje: k, nombre: i.nombre }
+    },
+    resumen: (a) => `sumó al inventario: ${recorte(a.nombre, 50)}`,
+  },
+  {
+    nombre: 'inventario_editar', familia: 'accion', descripcion: 'Cambia un ítem del inventario (valor, detalle) o lo archiva (estado archivado), o acepta uno sugerido (estado vigente).',
+    parametros: S({ id: int('id del ítem'), nombre: str('Nombre'), detalle: str('Detalle'), valor: { type: 'number', description: 'Valor' }, unidad: str('Unidad'), url: str('Link'), estado: str('Estado', { enum: ['vigente', 'archivado'] }) }, ['id']),
+    ejecutar: (a, { db }) => {
+      const { id, ...c } = a
+      const i = editarItem(db, id, c)
+      return { item: i.id, nombre: i.nombre, estado: i.estado }
+    },
+    resumen: (a) => (a.estado === 'archivado' ? 'archivó un ítem del inventario' : 'actualizó el inventario'),
+  },
+  {
+    nombre: 'sugerir_misiones', familia: 'accion',
+    descripcion: 'Sugiere misiones a un personaje (entran como sugeridas: él las acepta). Para el jugador, la principal solo se sugiere. Para proponer las primarias de la semana del jugador desde su memoria, usá proponer_primarias.',
+    parametros: S({
+      personaje: str('Por defecto el jugador'), nivel: str('Nivel', { enum: ['principal', 'primaria', 'terciaria'] }),
+      misiones: { type: 'array', items: { type: 'object', properties: { titulo: str('Título'), detalle: str('Subdescripción'), categoria: str('Categoría'), entidad: str('Proyecto o persona de la que trata') }, required: ['titulo'] } },
+    }, ['nivel', 'misiones']),
+    ejecutar: (a, { db }) => {
+      const k = resolverPersonaje(db, a.personaje)
+      const ids = (a.misiones ?? []).slice(0, 12).map((m: any) => crearMision(db, {
+        personaje: k, asignadaPor: 'mastropiero', nivel: a.nivel, titulo: m.titulo, detalle: m.detalle, categoria: m.categoria,
+        entidadId: m.entidad ? entidadId(db, m.entidad) : null, estado: 'sugerida', creadaPor: 'mastropiero',
+      }, { por: 'mastropiero' }).id)
+      return { sugeridas: ids }
+    },
+    resumen: (a, r) => `sugirió ${r?.sugeridas?.length ?? 0} misión(es) ${a.nivel === 'principal' ? 'principal(es)' : a.nivel + 's'}`,
+  },
+  {
+    nombre: 'proponer_primarias', familia: 'accion', descripcion: 'Propone las primarias de la semana del jugador desde su memoria, su principal y lo que quedó de la semana pasada. Entran como sugeridas.',
+    parametros: S({ semana: str('2026-W41; vacío = esta'), pedido: str('Lo que él pidió para la propuesta, si dijo algo') }),
+    ejecutar: async (a, { db }) => ({ semana: a.semana || semanaDe(), sugeridas: (await proponerPrimarias(db, a.semana || semanaDe(), { texto: a.pedido })).map(misionCorta) }),
+    resumen: (_, r) => `propuso ${r?.sugeridas?.length ?? 0} primarias para la semana`,
+  },
+  {
+    nombre: 'crear_mision', familia: 'accion',
+    descripcion: 'Crea una misión activa cuando él lo pide («anotame como primaria…»). Para el jugador o cualquier personaje. La principal del jugador va con fijar_principal.',
+    parametros: S({ personaje: str('Por defecto el jugador'), nivel: str('Nivel', { enum: ['primaria', 'secundaria', 'terciaria'] }), titulo: str('Título'), detalle: str('Subdescripción'), categoria: str('Categoría'), entidad: str('Proyecto o persona de la que trata'), padre: int('id de la misión que empuja'), vence: str('YYYY-MM-DD') }, ['nivel', 'titulo']),
+    ejecutar: (a, { db }) => {
+      const m = crearMision(db, { personaje: resolverPersonaje(db, a.personaje), asignadaPor: 'jugador', nivel: a.nivel, titulo: a.titulo, detalle: a.detalle, categoria: a.categoria, entidadId: a.entidad ? entidadId(db, a.entidad) : null, padreId: a.padre ?? null, vence: a.vence ?? null, creadaPor: 'mastropiero' }, { por: 'mastropiero' })
+      return { ...misionCorta(m), _deshacer: { tabla: 'misiones', id: m.id } }
+    },
+    resumen: (a) => `anotó la misión «${recorte(a.titulo, 50)}»`,
+  },
+  {
+    nombre: 'actualizar_mision', familia: 'accion',
+    descripcion: 'Cambia una misión: aceptar una sugerida (estado activa), cerrarla (hecha, parcial, no, descartada), feedback, título o detalle. El progreso de una primaria se calcula solo de lo hecho: poné «progreso» (0–100) solo si él lo corrige. La principal del jugador no se toca desde acá.',
+    parametros: S({ id: int('id'), estado: str('Estado', { enum: ['activa', 'hecha', 'parcial', 'no', 'descartada'] }), progreso: int('0–100'), feedback: str('Lo que contó de cómo fue'), titulo: str('Título'), detalle: str('Detalle'), vence: str('YYYY-MM-DD') }, ['id']),
+    ejecutar: (a, { db }) => {
+      const { id, ...c } = a
+      return misionCorta(actualizarMision(db, id, c, { por: 'mastropiero' }))
+    },
+    resumen: (a, r) => `actualizó «${recorte(r?.titulo ?? `#${a.id}`, 40)}»${a.estado ? ` → ${a.estado}` : ''}${a.progreso != null ? ` (${a.progreso}%)` : ''}`,
+  },
+  {
+    nombre: 'marcar_mision', familia: 'accion', descripcion: 'Marca una banda de la run (o cualquier secundaria) como hecha, a medias o no, con su nota. Es lo que calibra las próximas runs.',
+    parametros: S({ id: int('id de la banda (ver_run)'), estado: str('Estado', { enum: ['hecha', 'parcial', 'no', 'activa'] }), nota: str('Lo que contó: qué trabó, qué funcionó') }, ['id', 'estado']),
+    ejecutar: (a, { db }) => misionCorta(marcarSecundaria(db, a.id, a.estado, a.nota)),
+    resumen: (a, r) => `marcó «${recorte(r?.titulo ?? `#${a.id}`, 40)}» como ${a.estado === 'parcial' ? 'a medias' : a.estado}`,
+  },
+  {
+    nombre: 'asignar_mision', familia: 'accion',
+    descripcion: 'El jugador le encarga algo a otra persona (o agente): «Ana tiene que mandarme el presupuesto antes del viernes». Reconoce apodos si hay una sola persona que encaja («Ana» → «Ana María …»); si no existe, la crea. Decile a quién se la asignaste.',
+    parametros: S({ a: str('Nombre o id de la persona, o agente'), titulo: str('Qué tiene que hacer'), detalle: str('Detalle'), vence: str('YYYY-MM-DD, si hay plazo') }, ['a', 'titulo']),
+    ejecutar: (a, { db }) => {
+      const m = asignarMision(db, { a: a.a, titulo: a.titulo, detalle: a.detalle, vence: a.vence })
+      return { ...misionCorta(m), quien: personaje(db, m.personaje).nombre }
+    },
+    resumen: (a) => `le asignó a ${a.a}: ${recorte(a.titulo, 40)}`,
+  },
+  {
+    nombre: 'editar_persona', familia: 'accion',
+    descripcion: 'Define o actualiza a una persona de su gente (física, jurídica —una empresa, un colectivo— o ficticia): vínculo, nivel de contacto 1–12 (cuánto la conoce: su pareja es 12), importancia en su vida 1–12, estado (conocida, contactada, por_conocer), cada cuántos días quiere saber de ella, lo próximo, notas, si hoy hubo contacto, y en qué proyectos está (con rol e importancia para ese proyecto). Si no existe, usá nueva_persona.',
+    parametros: S({
+      persona: str('Nombre o id de la entidad'), vinculo: str('Vínculo', { enum: [...VINCULOS] }), nivel: int('Nivel de contacto 1 a 12'), importancia: int('Importancia en su vida 1 a 12'),
+      clase: str('Clase', { enum: [...CLASES_PERSONA] }), estado: str('Estado', { enum: [...ESTADOS_PERSONA] }),
+      cada_dias: int('Cada cuántos días quiere contacto (0 = sin ritmo)'), proxima: str('Lo próximo con ella («devolverle el libro»)'), notas: str('Notas'), contacto: bool('true si hoy hablaron o se vieron'),
+      proyectos: { type: 'array', description: 'Proyectos donde está', items: { type: 'object', properties: { proyecto: str('Nombre o id del proyecto (o empresa)'), rol: str('Su rol ahí'), importancia: int('Cuánto importa para ese proyecto, 1 a 12'), quitar: bool('true para sacarla de ese proyecto') }, required: ['proyecto'] } },
+    }, ['persona']),
+    ejecutar: (a, { db }) => {
+      const id = /^\d+$/.test(String(a.persona)) ? Number(a.persona) : personaPorNombre(db, String(a.persona), { sinJugador: true })
+      if (!id) throw new Error(`No encuentro a «${a.persona}» entre las personas (si es nueva, nueva_persona)`)
+      guardarRelacion(db, id, { vinculo: a.vinculo, nivel: a.nivel, importancia: a.importancia, clase: a.clase, estado: a.estado, cadaDias: a.cada_dias, proxima: a.proxima, notas: a.notas, contacto: a.contacto || undefined })
+      for (const x of Array.isArray(a.proyectos) ? a.proyectos : []) {
+        const pid = /^\d+$/.test(String(x?.proyecto)) ? Number(x.proyecto) : entidadPorNombre(db, String(x?.proyecto ?? ''))
+        if (!pid) throw new Error(`No encuentro el proyecto «${x?.proyecto}»`)
+        if (x.quitar) desvincularDeProyecto(db, id, pid)
+        else vincularAProyecto(db, id, pid, { rol: x.rol ?? null, importancia: x.importancia ?? null })
+      }
+      return leerPersona(db, id)
+    },
+    resumen: (a) => `actualizó a ${recorte(String(a.persona), 30)}`,
+  },
+  {
+    nombre: 'nueva_persona', familia: 'accion',
+    descripcion: 'Suma a alguien nuevo: una persona que todavía no conoce (por_conocer), que contactó sin conocerla (contactada), una empresa o institución (jurídica) o un personaje (ficticia), con su importancia.',
+    parametros: S({ nombre: str('Nombre'), clase: str('Clase', { enum: [...CLASES_PERSONA] }), estado: str('Estado', { enum: [...ESTADOS_PERSONA] }), importancia: int('Importancia en su vida 1 a 12'), notas: str('Quién es, por qué importa') }, ['nombre']),
+    ejecutar: (a, { db }) => nuevaPersona(db, { nombre: String(a.nombre), clase: a.clase, estado: a.estado, importancia: a.importancia, notas: a.notas }),
+    resumen: (a) => `sumó a ${recorte(String(a.nombre), 30)}`,
+  },
+  {
+    nombre: 'ver_persona', familia: 'lectura',
+    descripcion: 'Una persona completa: clase, estado, nivel de contacto e importancia (1–12), vínculo, proyectos con rol, misiones, último contacto, con quién aparece.',
+    parametros: S({ persona: str('Nombre o id') }, ['persona']),
+    ejecutar: (a, { db }) => {
+      const id = /^\d+$/.test(String(a.persona)) ? Number(a.persona) : personaPorNombre(db, String(a.persona), { sinJugador: true })
+      const p = id ? leerPersona(db, id) : null
+      return p ? { ...p, con: coocurrencias(db, p.id, 8).map((e) => ({ nombre: e.nombre, tipo: e.tipo, compartidas: e.compartidas })) } : { error: `No encuentro a «${a.persona}»` }
+    },
+  },
+  {
+    nombre: 'editar_yo', familia: 'accion',
+    descripcion: 'Su perfil («Quién soy»): cuando cuenta algo de sí que vale siempre (dónde vive, de qué trabaja, sus proyectos, cómo trabaja, lo que hay que saber de él), o su nombre y cómo le dicen. Campo vacío lo borra; lo que no mandás, queda.',
+    parametros: S({ nombre: str('Cómo se llama'), alias: { type: 'array', items: { type: 'string' }, description: 'Cómo le dicen' }, vive: str('Dónde vive'), trabajo: str('De qué trabaja'), proyectos: str('Sus proyectos principales'), como_trabaja: str('Cómo trabaja'), saber: str('Lo que hay que saber de él') }),
+    ejecutar: (a, { db }) => guardarYo(db, { nombre: a.nombre, alias: Array.isArray(a.alias) ? a.alias : undefined, perfil: Object.fromEntries(['vive', 'trabajo', 'proyectos', 'como_trabaja', 'saber'].filter((k) => k in a).map((k) => [k, a[k]])) }),
+    resumen: () => 'actualizó tu perfil',
+  },
+  {
+    nombre: 'registrar_movimiento', familia: 'accion',
+    descripcion: 'Registra un gasto (monto negativo) o un ingreso (positivo) que él cuenta («gasté 20 en el súper», «me pagaron 800 del freelance»). Euros salvo que diga otra moneda. Si es de un proyecto o una persona suya, ponelo en proyecto.',
+    parametros: S({ monto: { type: 'number', description: 'Negativo si es gasto, positivo si es ingreso' }, descripcion: str('En qué'), categoria: str('Categoría', { enum: [...CATEGORIAS] }), fecha: str('YYYY-MM-DD; vacío = hoy'), moneda: str('EUR por defecto'), proyecto: str('El proyecto o la persona al que pertenece, si lo dice («para la Huerta»)') }, ['monto', 'descripcion']),
+    ejecutar: (a, { db }) => { const m = registrarMovimiento(db, { ...a, origen: 'chat' }); return m ? { ...m, _deshacer: { tabla: 'movimientos', id: m.id } } : { repetido: true } },
+    resumen: (a) => `anotó ${a.monto} € (${recorte(a.descripcion, 40)})`,
+  },
+  {
+    nombre: 'registrar_salud', familia: 'accion',
+    descripcion: 'Registra algo de su cuerpo que él cuenta: una comida (estimá kcal y macros en gramos con lo que dice), un entrenamiento, cuánto durmió o su peso. «almorcé milanesa con puré», «corrí 5 km en 30 min», «dormí 6 horas», «peso 82,4».',
+    parametros: S({
+      tipo: str('Qué es', { enum: [...TIPOS_SALUD] }), titulo: str('Corto; comida: «Almuerzo: milanesa con puré»'), fecha: str('YYYY-MM-DD; vacío = hoy (el sueño: el día en que se despertó)'), hora: str('HH:MM si la dice'),
+      kcal: { type: 'number' }, proteina: { type: 'number', description: 'gramos' }, carbos: { type: 'number', description: 'gramos' }, grasa: { type: 'number', description: 'gramos' },
+      minutos: { type: 'number' }, distancia_km: { type: 'number' }, intensidad: str('suave | media | fuerte'),
+      horas: { type: 'number', description: 'horas de sueño' }, calidad: int('sueño: 1 mal, 2 bien, 3 muy bien'), peso: { type: 'number', description: 'kg' },
+    }, ['tipo']),
+    ejecutar: (a, { db }) => {
+      const ya = a.tipo === 'sueno' ? listarSalud(db, { fecha: a.fecha || fechaLocal(), tipo: 'sueno', limite: 1 })[0] : null
+      const r = registrarSalud(db, { tipo: a.tipo, titulo: a.titulo, fecha: a.fecha, hora: a.hora, datos: a, fuente: 'chat' })
+      const d = resumenDia(db, r.fecha)
+      return { registrado: { id: r.id, tipo: r.tipo, titulo: r.titulo, datos: r.datos }, dia: { kcal: d.kcal, proteina: d.proteina, ejercicioMin: d.ejercicio.minutos, sueno: d.sueno, metas: d.metas }, _deshacer: { tabla: 'salud', id: r.id, previo: ya ? { titulo: ya.titulo, datos: ya.datos } : null } }
+    },
+    resumen: (a) => `anotó ${a.tipo === 'comida' ? 'una comida' : a.tipo === 'ejercicio' ? 'un entrenamiento' : a.tipo === 'sueno' ? 'el sueño' : 'una medida'}${a.titulo ? ` (${recorte(a.titulo, 40)})` : ''}`,
+  },
+  {
+    nombre: 'corregir_registro_salud', familia: 'accion',
+    descripcion: 'Corrige un registro de salud ya cargado (una comida mal estimada, la hora, la fecha). Mirá el id con ver_salud; no adivines.',
+    parametros: S({
+      id: int('id del registro (de ver_salud)'), titulo: str('Título corregido'), fecha: str('YYYY-MM-DD'), hora: str('HH:MM'),
+      kcal: { type: 'number' }, proteina: { type: 'number' }, carbos: { type: 'number' }, grasa: { type: 'number' }, minutos: { type: 'number' }, distancia_km: { type: 'number' },
+      horas: { type: 'number' }, calidad: int('sueño: 1 a 3'), peso: { type: 'number' },
+    }, ['id']),
+    ejecutar: (a, { db }) => {
+      const antes = leerSalud(db, a.id)
+      if (!antes) return { error: `No existe el registro ${a.id}. Mirá los ids con ver_salud.` }
+      const { id: _, titulo, fecha, hora, ...datos } = a
+      const r = editarSalud(db, a.id, { titulo, fecha, hora, datos: Object.keys(datos).length ? datos : undefined })
+      return { corregido: { id: r.id, fecha: r.fecha, hora: r.hora, titulo: r.titulo, datos: r.datos }, antes: { titulo: antes.titulo, datos: antes.datos } }
+    },
+    resumen: (_, r) => `corrigió el registro de salud «${recorte(r?.corregido?.titulo ?? '', 40)}»`,
+  },
+  {
+    nombre: 'borrar_registro_salud', familia: 'destructiva',
+    descripcion: 'Borra un registro de salud que entró mal o duplicado. Primero mostrale cuál (id, hora y título de ver_salud) y pedile confirmación.',
+    parametros: S({ id: int('id del registro (de ver_salud)'), confirmado: bool('true solo si el operador confirmó') }, ['id']),
+    ejecutar: (a, { db }) => {
+      const r = leerSalud(db, a.id)
+      if (!r) return { error: `No existe el registro ${a.id}` }
+      const c = exigirConfirmacion(a, `borra «${r.titulo}» (${r.fecha}${r.hora ? ` ${r.hora}` : ''})`)
+      if (c) return c
+      borrarSalud(db, a.id)
+      return { borrado: { id: r.id, fecha: r.fecha, hora: r.hora, titulo: r.titulo } }
+    },
+    resumen: (_, r) => (r?.requiere_confirmacion ? 'pidió confirmación para borrar un registro de salud' : r?.borrado ? `borró «${recorte(r.borrado.titulo, 40)}»` : 'no borró nada'),
+  },
+  {
+    nombre: 'deshacer_ultima_accion', familia: 'accion',
+    descripcion: 'Deshace lo último que hiciste en esta charla (la comida, el gasto, la misión, la side quest o el recuerdo que anotaste) cuando él dice «deshacé eso» o que estuvo mal. Lo que no tiene vuelta (un tick, un encargo publicado) no se puede.',
+    parametros: S({}),
+    ejecutar: (_, { db, conversacionId }) => {
+      if (conversacionId == null) return { error: 'Solo desde una charla' }
+      const xs = ultimasDeshacibles(db, conversacionId)
+      if (!xs.length) return { error: 'No hay nada reciente que se pueda deshacer' }
+      return deshacerAcciones(db, xs.map((x) => x.id))
+    },
+    resumen: (_, r) => (r?.deshechas?.length ? `deshizo: ${recorte(r.deshechas.join(' · '), 60)}` : 'no había nada para deshacer'),
+  },
+  {
+    nombre: 'crear_aprendizaje', familia: 'accion',
+    descripcion: 'Anota algo que quiere aprender (un tema o una habilidad), con por qué y hasta dónde quiere llegar.',
+    parametros: S({ tema: str('Corto: «Francés», «SQL», «Teórico de conducir»'), por_que: str('Para qué'), nivel_actual: str('Dónde está hoy'), nivel_objetivo: str('Hasta dónde quiere llegar') }, ['tema']),
+    ejecutar: async (a, { db }) => {
+      const r = crearAprendizaje(db, { tema: a.tema, porQue: a.por_que, nivelActual: a.nivel_actual, nivelObjetivo: a.nivel_objetivo })
+      // Arranque al 20 %: lo que ya hizo hacia esto (decíselo: «ya empezaste»).
+      const ev = await import('../evidencia.ts')
+      const previos = await ev.buscarPrevios(db, 'aprendizaje', r.id, `${r.tema}. ${r.porQue ?? ''}`).catch(() => [])
+      return { ...r, recursos: recursosDe(db, r.tema), ya_empezaste: ev.textoYaEmpezaste(previos) || null }
+    },
+    resumen: (a) => `anotó que quiere aprender ${recorte(a.tema, 40)}`,
+  },
+  {
+    nombre: 'sugerir_aprendizajes', familia: 'accion',
+    descripcion: 'Propone hasta 3 cosas que le conviene aprender para lo que viene (eventos con fecha, Radar) y lo que quiere (principal, primarias, metas por horizonte). Quedan en 📥 Para validar; él las acepta o descarta.',
+    parametros: S({}),
+    ejecutar: async (_a, { db }) => {
+      const ac = await import('../academia.ts')
+      const xs = await ac.sugerirAprendizajes(db)
+      return { sugeridos: (xs.length ? xs : ac.sugeridosDe(db)).map((d) => ({ id: d.id, tema: d.tema, por_que: ac.textoSugerencia(d), primer_paso: (d.sugerencia as any)?.primerPaso ?? null })), nuevas: xs.length, donde: '📥 Para validar' }
+    },
+    resumen: () => 'pensó qué te conviene aprender',
+  },
+  {
+    nombre: 'buscar_fuentes_dominio', familia: 'accion',
+    descripcion: 'Sale a buscar material para aprender un dominio de su Academia, a su nivel (introducciones al principio; papers y repos arriba). Guarda hasta 5 links nuevos en el corpus.',
+    parametros: S({ tema: str('El dominio («Drones», «Electricidad»)') }, ['tema']),
+    ejecutar: async (a, { db }) => {
+      const ac = await import('../academia.ts')
+      const d = ac.listarDominios(db).find((x) => x.tema.toLowerCase() === String(a.tema).toLowerCase()) ?? ac.listarDominios(db).find((x) => x.tema.toLowerCase().includes(String(a.tema).toLowerCase()))
+      if (!d) return { error: `No hay un dominio «${a.tema}» en su Academia: crealo primero con crear_aprendizaje` }
+      return ac.buscarFuentes(db, d.id)
+    },
+    resumen: (a) => `buscó material para aprender ${recorte(a.tema, 40)}`,
+  },
+  {
+    nombre: 'sumar_material_dominio', familia: 'accion',
+    descripcion: 'Suma material a un dominio de su Academia: un link que pasa (se lee entero), un texto que pega, o una obra de su Librería. Queda atado al dominio y el tutor arma las clases sobre eso (cita de dónde sale). Si manda varios links para un dominio, llamala una vez por link.',
+    parametros: S({ tema: str('El dominio («Matemática», «Drones»)'), url: str('Un link'), texto: str('Un texto pegado'), titulo: str('Título del texto'), obra: int('id de una obra de la Librería') }, ['tema']),
+    ejecutar: async (a, { db }) => {
+      const ac = await import('../academia.ts')
+      const q = String(a.tema).toLowerCase()
+      const d = ac.listarDominios(db).find((x) => x.tema.toLowerCase() === q) ?? ac.listarDominios(db).find((x) => x.tema.toLowerCase().includes(q))
+      if (!d) return { error: `No hay un dominio «${a.tema}» en su Academia: crealo primero con crear_aprendizaje` }
+      const m = await ac.sumarMaterial(db, d.id, { url: a.url ?? null, texto: a.texto ?? null, titulo: a.titulo ?? null, obraId: a.obra ?? null })
+      return { dominio: d.tema, material: m.slice(0, 12).map((x) => ({ titulo: x.titulo, origen: x.origen })), donde: 'Aprender → Academia → el dominio' }
+    },
+    resumen: (a) => `sumó material a ${recorte(a.tema, 40)}`,
+  },
+  {
+    nombre: 'fijar_meta_dominio', familia: 'accion',
+    descripcion: 'Fija la meta de un dominio de su Academia: llegar a un nivel (1 a 6) para una fecha (un evento, un examen, un viaje). Con eso la Academia calcula cuántas clases por semana hacen falta, avisa si se atrasa y cada lunes le deja una side quest. Sin fecha, la saca.',
+    parametros: S({ tema: str('El dominio'), fecha: str('AAAA-MM-DD; vacío = sacar la meta'), nivel: int('Nivel al que quiere llegar (1 a 6); vacío = el siguiente') }, ['tema']),
+    ejecutar: async (a, { db }) => {
+      const ac = await import('../academia.ts')
+      const co = await import('../conceptos.ts')
+      const q = String(a.tema).toLowerCase()
+      const x = ac.listarDominios(db).find((y) => y.tema.toLowerCase() === q) ?? ac.listarDominios(db).find((y) => y.tema.toLowerCase().includes(q))
+      if (!x) return { error: `No hay un dominio «${a.tema}» en su Academia` }
+      co.fijarMeta(db, { id: x.id, tutorNivel: x.tutorNivel }, { fecha: a.fecha || null, nivel: a.nivel ?? null })
+      return { dominio: x.tema, ritmo: co.ritmoDe(db, { id: x.id, tutorNivel: x.tutorNivel, tema: x.tema })?.texto ?? 'sin meta' }
+    },
+    resumen: (a) => (a.fecha ? `fijó la meta de ${recorte(a.tema, 40)} para el ${a.fecha}` : `sacó la meta de ${recorte(a.tema, 40)}`),
+  },
+  {
+    nombre: 'entregar_proyecto', familia: 'accion',
+    descripcion: 'Entrega el proyecto práctico del nivel de un dominio de su Academia: lo que hizo, lo que midió o salió, y un link si hay. El tutor lo corrige contra el criterio; si se aprueba, cierra la primaria y (desde el nivel 4) habilita el examen.',
+    parametros: S({ tema: str('El dominio'), texto: str('Qué hizo y qué salió'), url: str('Un link (opcional)') }, ['tema', 'texto']),
+    ejecutar: async (a, { db }) => {
+      const ac = await import('../academia.ts')
+      const q = String(a.tema).toLowerCase()
+      const x = ac.listarDominios(db).find((y) => y.tema.toLowerCase() === q) ?? ac.listarDominios(db).find((y) => y.tema.toLowerCase().includes(q))
+      if (!x) return { error: `No hay un dominio «${a.tema}» en su Academia` }
+      const p = ac.proyectoDe(db, x.id, x.tutorNivel)
+      if (!p) return { error: 'Ese dominio no tiene proyecto en este nivel todavía: se propone desde la Academia' }
+      const r = await ac.entregarProyecto(db, p.id, { texto: a.texto, url: a.url ?? null })
+      return { proyecto: r.titulo, aprobado: r.aprobado, devolucion: r.devolucion, examen_habilitado: r.examen }
+    },
+    resumen: (a) => `entregó el proyecto de ${recorte(a.tema, 40)}`,
+  },
+  {
+    nombre: 'ver_revision', familia: 'lectura',
+    descripcion: 'La revisión de cómo le viene sirviendo Deprocast: su feedback por superficie (clases, explicaciones, preguntas, visuales, fuentes, sugerencias, proyectos, el chat), cuánto acierta lo que le propone aprender, las estrellas y los tokens de los visuales por plantilla, qué sitios le sirven, cuánto domina y retiene en cada dominio, y las lecciones que salieron de su feedback.',
+    parametros: S({}),
+    ejecutar: async (_a, { db }) => {
+      const r = (await import('../devoluciones.ts')).revision(db)
+      return { ...r, ultimas: r.ultimas.map((d) => ({ superficie: d.superficie, valor: d.valor, nota: d.nota })) }
+    },
+  },
+  {
+    nombre: 'ver_huecos', familia: 'lectura',
+    descripcion: 'Dónde no alcanza su información: con un tema, los huecos de ese dominio de su Academia (conceptos sin material en su archivo, lo que falla seguido, lo que frena a otros); sin tema, lo que sus metas, primarias y agenda piden y su archivo casi no tiene. Sirve para proponer qué sumar, qué aprender o qué preguntar.',
+    parametros: S({ tema: str('Un dominio (opcional)') }),
+    ejecutar: async (a, { db }) => {
+      const h = await import('../huecos.ts')
+      if (!a.tema) return { huecos: (await h.huecosDeMetas(db)) ?? 'sin vectores todavía: no se puede medir (lo hace el Reproceso en la nube)' }
+      const ac = await import('../academia.ts')
+      const q = String(a.tema).toLowerCase()
+      const x = ac.listarDominios(db).find((y) => y.tema.toLowerCase() === q) ?? ac.listarDominios(db).find((y) => y.tema.toLowerCase().includes(q))
+      if (!x) return { error: `No hay un dominio «${a.tema}» en su Academia` }
+      const r = await h.huecosDeDominio(db, { id: x.id, tema: x.tema, tutorNivel: x.tutorNivel })
+      return { dominio: x.tema, sin_material: r.sinMaterial.map((c) => c.nombre), falla_seguido: r.flojos.map((c) => c.nombre), frenan: r.bloqueantes.map((b) => `${b.concepto.nombre} → ${b.frena.join(', ')}`), medido: r.medido }
+    },
+  },
+  {
+    nombre: 'crear_mision_agente', familia: 'accion',
+    descripcion: 'Le da a un agente de la liga una misión larga que trabaja solo, en sesiones, con plan y diario («conseguir 3 clientes para Versa antes de marzo»). Lo que saca hacia afuera son borradores que él manda. Pedile el brief (qué se ofrece, a quién, dónde, precios) y el criterio de éxito; si no dice agente, se forja uno.',
+    parametros: S({
+      titulo: str('La misión, corta'), brief: str('Lo que él cuenta: qué se ofrece, a quién, dónde, precios, links de muestra'), metrica: str('Cómo se mide', { enum: ['clientes', 'reuniones', 'respuestas', 'pistas', 'otro'] }),
+      meta: int('Cuántos'), criterio: str('El criterio en palabras'), entidad: str('El proyecto o la entidad para la que es (nombre)'), vence: str('YYYY-MM-DD'), agente: str('id de un agente libre (si no, se forja)'),
+    }, ['titulo', 'brief']),
+    ejecutar: async (a, { db }) => {
+      const entidadId = a.entidad ? entidadPorNombre(db, String(a.entidad)) : null
+      const m = (await import('../agentes/misiones.ts')).crearMisionAgente(db, { titulo: a.titulo, brief: a.brief, criterio: { metrica: a.metrica, meta: a.meta, texto: a.criterio }, entidadId, vence: a.vence, agenteId: a.agente || null })
+      return { mision: m.id, agente: m.agenteId, criterio: m.criterio.texto, aviso: 'Trabaja en la nube, tres veces por día según su ritmo; lo ves en Agentes.' }
+    },
+    resumen: (a) => `le dio una misión a un agente: ${recorte(a.titulo, 50)}`,
+  },
+  {
+    nombre: 'ver_misiones_agentes', familia: 'lectura',
+    descripcion: 'Las misiones de los agentes: estado, criterio, plan, el próximo paso y lo último de su diario.',
+    parametros: S({ id: int('Una misión (opcional): con su diario completo') }),
+    ejecutar: async (a, { db }) => {
+      const mi = await import('../agentes/misiones.ts')
+      const corta = (m: any, n: number) => ({ id: m.id, titulo: m.titulo, agente: m.agenteId, estado: m.estado, criterio: m.criterio.texto, vence: m.vence ?? undefined, plan: m.plan, proximo: m.proximo ?? undefined, diario: mi.diarioDe(db, m.id, n).map((d) => `[${d.tipo}] ${recorte(d.texto, 300)}`) })
+      if (a.id) { const m = mi.leerMisionAgente(db, Number(a.id)); return m ? corta(m, 40) : { error: `No existe la misión ${a.id}` } }
+      return mi.listarMisionesAgente(db).slice(0, 12).map((m) => corta(m, 4))
+    },
+  },
+  {
+    nombre: 'instruir_agente', familia: 'accion',
+    descripcion: 'Le pasa una indicación del operador al agente de una misión («enfocate en bodas», «nada de agencias grandes»): queda en su diario y manda en su próxima sesión. También pausa, retoma, da por cumplida o abandona la misión si él lo pide.',
+    parametros: S({ id: int('La misión'), texto: str('La indicación, con sus palabras'), estado: str('Si cambia el estado', { enum: ['activa', 'pausada', 'cumplida', 'abandonada'] }) }, ['id']),
+    ejecutar: async (a, { db }) => {
+      const mi = await import('../agentes/misiones.ts')
+      if (a.texto?.trim()) mi.instruir(db, Number(a.id), String(a.texto))
+      const m = a.estado ? mi.editarMisionAgente(db, Number(a.id), { estado: a.estado }) : mi.leerMisionAgente(db, Number(a.id))
+      return m ? { mision: m.id, estado: m.estado, anotado: !!a.texto } : { error: `No existe la misión ${a.id}` }
+    },
+    resumen: (a) => `le indicó algo a la misión #${a.id}`,
+  },
+  {
+    nombre: 'marcar_pista', familia: 'accion',
+    descripcion: 'Marca qué pasó con una pista de los agentes cuando él lo cuenta («me respondió la productora X», «tengo reunión con…», «cerramos con…», «esa no»): enviada, respondio, reunion, cliente o descartada. Si no sabés cuál es, mostrale las parecidas.',
+    parametros: S({ pista: str('El id o el nombre de la organización'), etapa: str('Qué pasó', { enum: ['enviada', 'respondio', 'reunion', 'cliente', 'descartada'] }), nota: str('Lo que contó, corto') }, ['pista', 'etapa']),
+    ejecutar: async (a, { db }) => {
+      const pi = await import('../agentes/pistas.ts')
+      const q = String(a.pista ?? '').trim()
+      const plano = (x: string) => x.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
+      const todas = pi.pistasDe(db)
+      const p = /^\d+$/.test(q) ? pi.leerPista(db, Number(q)) : todas.find((x) => plano(x.contacto.organizacion || x.titulo) === plano(q)) ?? null
+      const parecidas = p ? [] : todas.filter((x) => plano(x.contacto.organizacion || x.titulo).includes(plano(q).slice(0, 5)))
+      if (!p) return parecidas.length === 1 ? { pista: pi.marcarPista(db, parecidas[0].id, a.etapa, { nota: a.nota }).id, organizacion: parecidas[0].contacto.organizacion, etapa: a.etapa } : { error: `No encuentro la pista «${q}»`, parecidas: parecidas.slice(0, 6).map((x) => ({ id: x.id, organizacion: x.contacto.organizacion || x.titulo, etapa: x.etapa })) }
+      const r = pi.marcarPista(db, p.id, a.etapa, { nota: a.nota })
+      return { pista: r.id, organizacion: r.contacto.organizacion, etapa: r.etapa }
+    },
+    resumen: (a) => `marcó la pista «${recorte(a.pista, 30)}»: ${a.etapa}`,
+  },
+  {
+    nombre: 'difundir_idea', familia: 'accion',
+    descripcion: 'Una idea suya en todas sus redes: cada cuenta suya (que no sea de solo lectura) recibe una pieza que adapta ESA idea a su red (hilo, post, guion), con su voz. Todo queda en borrador para que él lo apruebe (en 📥 o en Cuentas). Usalo cuando dice «esto quiero contarlo», «armame esto para mis redes».',
+    parametros: S({ idea: str('La idea, con sus palabras'), cuentas: { type: 'array', items: { type: 'integer' }, description: 'Solo algunas cuentas (ids); vacío = todas' } }, ['idea']),
+    ejecutar: async (a, { db }) => {
+      const r = await (await import('../cuentas.ts')).difundirIdea(db, String(a.idea ?? ''), { cuentas: Array.isArray(a.cuentas) ? a.cuentas.map(Number) : undefined })
+      return { idea: r.idea, versiones: r.publicaciones.map((p) => ({ id: p.id, cuenta: p.cuentaId, texto: recorte(p.texto, 300) })), fallas: r.fallas.length ? r.fallas : undefined, aviso: 'Quedan en borrador: las aprueba en 📥 o en Cuentas.' }
+    },
+    resumen: (a) => `adaptó una idea a sus redes: ${recorte(a.idea, 40)}`,
+  },
+  {
+    nombre: 'crear_campana', familia: 'accion',
+    descripcion: 'Una campaña suya alrededor de un momento (un programa, un evento): su mensaje, un hashtag, piezas para SUS cuentas antes, durante y después (en borrador: nada sale sin su ok), una invitación para su comunidad y el Observatorio siguiéndola en vivo. Solo con sus cuentas y personas reales que eligen sumarse: nunca cuentas falsas ni hacerse pasar por otros. Pedile qué, para qué y cuándo (fecha y hora). Si no trae hashtag, en la nube propone tres con su chequeo.',
+    parametros: S({ titulo: str('Qué es'), objetivo: str('Para qué: qué quiere que pase'), mensaje: str('Su mensaje central, con sus palabras'), inicio: str('Cuándo empieza (YYYY-MM-DD HH:MM, su hora)'), fin: str('Cuándo termina (opcional)'), hashtag: str('Si ya lo tiene') }, ['titulo', 'objetivo', 'inicio']),
+    ejecutar: async (a, { db }) => {
+      const ca = await import('../campanas.ts')
+      const hora = (s: unknown) => { const t = Date.parse(String(s ?? '').replace(' ', 'T')); return Number.isFinite(t) ? t : NaN }
+      const c = ca.crearCampana(db, { titulo: a.titulo, objetivo: a.objetivo, mensaje: a.mensaje, inicio: hora(a.inicio), fin: a.fin ? hora(a.fin) : null, hashtag: a.hashtag })
+      let candidatos: unknown = undefined
+      if (!c.hashtag) { try { candidatos = await ca.proponerHashtags(db, c.id) } catch (e) { candidatos = { error: e instanceof Error ? e.message : String(e) } } }
+      return { campana: c.id, hashtag: c.hashtag ?? undefined, candidatos, siguiente: c.hashtag ? 'armar_campana para las piezas, la invitación y el seguimiento en vivo' : 'que elija el hashtag (armar_campana con hashtag)' }
+    },
+    resumen: (a) => `armó el borrador de una campaña: ${recorte(a.titulo, 40)}`,
+  },
+  {
+    nombre: 'armar_campana', familia: 'accion',
+    descripcion: 'Arma una campaña ya creada (con el hashtag que eligió): las piezas para sus cuentas antes, durante y después (en borrador), la invitación para su comunidad, el evento en el calendario y el Observatorio en vivo en la ventana.',
+    parametros: S({ id: int('La campaña'), hashtag: str('El hashtag elegido (si todavía no lo eligió)') }, ['id']),
+    ejecutar: async (a, { db }) => {
+      const ca = await import('../campanas.ts')
+      if (a.hashtag) ca.elegirHashtag(db, Number(a.id), String(a.hashtag))
+      const r = await ca.armarCampana(db, Number(a.id))
+      return { campana: r.campana.id, hashtag: r.campana.hashtag, piezas: r.piezas.length, invitacion: r.campana.comunidad ?? undefined, calendario: r.calendario, fallas: r.fallas.length ? r.fallas : undefined, aviso: 'Las piezas quedan en borrador en 📥 → Para publicar; nada sale sin su ok.' }
+    },
+    resumen: (a) => `armó la campaña #${a.id}`,
+  },
+  {
+    nombre: 'seguir_tema', familia: 'accion',
+    descripcion: 'El Observatorio: seguir un tema (una persona, un hashtag, un programa) en X, Reddit, YouTube, noticias y foros, leyendo solo lo público. Cada tanto (12 h por defecto) hace una ronda y resume qué se dice en cada lado, los saltos entre plataformas y lo nuevo. Con id, edita uno que ya sigue.',
+    parametros: S({ id: int('Para editar uno que ya sigue'), nombre: str('El tema'), consultas: { type: 'array', items: { type: 'string' }, description: 'Hasta 5 búsquedas (rotan de a una por ronda)' }, plataformas: { type: 'array', items: { type: 'string', enum: ['x', 'reddit', 'youtube', 'noticias', 'foros'] } }, cada_horas: int('Cada cuántas horas (1 a 168)'), activo: bool('Pausarlo o retomarlo') }),
+    ejecutar: async (a, { db }) => {
+      const ob = await import('../observatorio.ts')
+      const t = a.id ? ob.editarTema(db, Number(a.id), { nombre: a.nombre, consultas: a.consultas, plataformas: a.plataformas, cadaHoras: a.cada_horas, activo: a.activo }) : ob.seguirTema(db, { nombre: a.nombre, consultas: a.consultas, plataformas: a.plataformas, cadaHoras: a.cada_horas })
+      return t ? { tema: t.id, nombre: t.nombre, consultas: t.consultas, plataformas: t.plataformas, cada_horas: t.cadaHoras, aviso: 'Las rondas corren en la nube; lo ves en Afuera → Observatorio.' } : { borrado: true }
+    },
+    resumen: (a) => `${a.id ? 'ajustó' : 'empezó a seguir'} un tema en el Observatorio: ${recorte(a.nombre ?? `#${a.id}`, 40)}`,
+  },
+  {
+    nombre: 'ver_informe', familia: 'lectura',
+    descripcion: 'El informe de un período, todo junto: lo que hizo (runs, primarias), su archivo, su grafo, sus agentes, el Observatorio, la Academia, el cuerpo, la plata, lo que espera su ok y los tokens. Sin fechas: el último guardado (o la semana en curso). Con desde y hasta: ese período, armado en el momento (no se guarda).',
+    parametros: S({ desde: str('AAAA-MM-DD'), hasta: str('AAAA-MM-DD'), id: int('Un informe guardado') }),
+    ejecutar: async (a, { db }) => {
+      const inf = await import('../informe.ts')
+      if (a.id) { const i = inf.leerInforme(db, Number(a.id)); return i ? i.texto : { error: `No existe el informe ${a.id}` } }
+      if (a.desde || a.hasta) { const desde = String(a.desde ?? a.hasta); const hasta = String(a.hasta ?? a.desde); return inf.textoDe(desde, hasta, null, await inf.seccionesDe(db, desde, hasta)) }
+      const ultimo = inf.listarInformes(db, 1)[0]
+      if (ultimo) return inf.leerInforme(db, ultimo.id)!.texto
+      const { desde, hasta } = inf.rangoDeSemana()
+      return inf.textoDe(desde, hasta, null, await inf.seccionesDe(db, desde, hasta))
+    },
+    resumen: (a) => `leyó el informe${a.desde ? ` del ${a.desde} al ${a.hasta ?? a.desde}` : ''}`,
+  },
+  {
+    nombre: 'ver_observatorio', familia: 'lectura',
+    descripcion: 'Qué se dice de un tema que sigue (o de todos): la última ronda con las narrativas de cada plataforma, los saltos entre plataformas, lo nuevo y cómo venía. De X se ve lo que indexan los buscadores.',
+    parametros: S({ tema: str('El tema (nombre o id); vacío = todos') }),
+    ejecutar: async (a, { db }) => (await import('../observatorio.ts')).verObservatorio(db, a.tema),
+  },
+  {
+    nombre: 'ver_grafo', familia: 'lectura',
+    descripcion: 'El grafo de su memoria (qué conceptos aparecen juntos en sus textos): el estado de su discurso (sesgado, enfocado, diversificado, disperso), las zonas (grupos de ideas, con su resumen si ya lo tiene), las bisagras que unen sus áreas, los puntos de entrada y los huecos (grupos que casi no se tocan). Por defecto «Tu voz» (sus textos y lo sellado); también «todo» o uno de sus grafos por nombre.',
+    parametros: S({ grafo: str('voz (por defecto), todo, o el nombre de uno de sus grafos') }),
+    ejecutar: async (a, { db }) => (await import('../grafo/mapa.ts')).verGrafo(db, a.grafo),
+    resumen: (a) => `miró el grafo${a.grafo ? ` «${a.grafo}»` : ''}`,
+  },
+  {
+    nombre: 'conectar_conceptos', familia: 'lectura',
+    descripcion: 'Qué conecta dos ideas en su grafo: el camino más corto entre los dos conceptos, si viven en el mismo grupo y los pasajes de sus textos donde se tocan (con [#pieza]). Si no hay camino, es un hueco.',
+    parametros: S({ a: str('Un concepto (una palabra: «miedo», «deprocast»)'), b: str('El otro'), grafo: str('voz (por defecto), todo, o el nombre de uno de sus grafos') }, ['a', 'b']),
+    ejecutar: async (a, { db }) => (await import('../grafo/mapa.ts')).conectarConceptos(db, String(a.a ?? ''), String(a.b ?? ''), a.grafo),
+    resumen: (a) => `buscó qué conecta «${recorte(a.a, 20)}» con «${recorte(a.b, 20)}»`,
+  },
+  {
+    nombre: 'preguntar_al_corpus', familia: 'lectura',
+    descripcion: 'Para las preguntas globales sobre su memoria que una búsqueda no responde («¿cuáles son mis temas?», «¿qué conecta mis proyectos?», «¿dónde me repito?», «¿de qué hablo cuando hablo de X?»): devuelve las zonas de su grafo con su resumen, ordenadas por lo que tocan de la pregunta, cada una con pasajes ancla. Respondé juntando zonas y citando pasajes.',
+    parametros: S({ pregunta: str('La pregunta, tal cual'), grafo: str('voz (por defecto), todo, o el nombre de uno de sus grafos') }, ['pregunta']),
+    ejecutar: async (a, { db }) => (await import('../grafo/mapa.ts')).preguntarAlCorpus(db, String(a.pregunta ?? ''), a.grafo),
+    resumen: (a) => `leyó su grafo por zonas: «${recorte(a.pregunta, 50)}»`,
+  },
+  {
+    nombre: 'registrar_practica', familia: 'accion',
+    descripcion: 'Anota lo que estudió o practicó de algo que aprende («30 min de francés: los verbos en pasado»). Después le llegan preguntas de repaso espaciado.',
+    parametros: S({ tema: str('El tema'), minutos: int('Minutos'), que: str('Qué practicó, concreto'), fecha: str('YYYY-MM-DD; vacío = hoy') }, ['tema']),
+    ejecutar: (a, { db }) => {
+      const r = registrarPractica(db, { tema: a.tema, minutos: a.minutos, que: a.que, fecha: a.fecha, fuente: 'chat' })
+      void prepararRepaso(db, r.aprendizaje, r.practica).catch(() => {})
+      return r
+    },
+    resumen: (a) => `anotó práctica de ${recorte(a.tema, 40)}`,
+  },
+  {
+    nombre: 'fijar_metas_salud', familia: 'accion',
+    descripcion: 'Fija sus metas de salud cuando las dice: kcal por día, gramos de proteína por día, horas de sueño, entrenos por semana, peso objetivo (kg). 0 borra una meta.',
+    parametros: S({ kcal: { type: 'number' }, proteina: { type: 'number' }, sueno: { type: 'number' }, entrenos: { type: 'number' }, peso: { type: 'number' } }),
+    ejecutar: (a, { db }) => fijarMetasSalud(db, a),
+    resumen: () => 'fijó sus metas de salud',
+  },
+  {
+    nombre: 'fijar_meta_mes', familia: 'accion',
+    descripcion: 'Fija su meta de ingresos por mes (en euros), cuando él la dice.',
+    parametros: S({ euros: int('Euros por mes') }, ['euros']),
+    ejecutar: (a, { db }) => (fijarAjuste(db, 'meta_ingresos_mes', String(Math.max(0, Math.round(Number(a.euros) || 0)))), resumenMes(db)),
+    resumen: (a) => `fijó la meta del mes en ${a.euros} €`,
+  },
+  // ─── Lo que faltaba para manejar todo desde el chat (plan v38, fase 1½) ───
+  {
+    nombre: 'ver_censo_canal', familia: 'lectura',
+    descripcion: 'El censo de un canal de YouTube (Fragua #187 y #194): cuántos videos y horas, los grupos (series y formatos) con el plan de cada uno (entero / resumen / nada), los refritos, el costo en tokens y qué conviene. Si el canal todavía no tiene censo, lo arma en el momento (a partir de «@nombre» o del link). Nada entra al corpus hasta que él lo apruebe.',
+    parametros: S({ canal: str('El canal: «canal:@nombre» (como vino en el aviso), «@nombre» o su link') }, ['canal']),
+    ejecutar: async (a, { db }) => {
+      const k = await import('../youtube-canal.ts')
+      const nombre = String(a.canal).trim().replace(/^https?:\/\/(www\.)?youtube\.com\//i, '').replace(/\/(videos|featured)?$/, '')
+      const c = k.leerCenso(db, nombre) ?? k.leerCenso(db, nombre.toLowerCase()) ?? await (await import('../youtube.ts')).censoAPedido(db, String(a.canal))
+      return { canal: c.canal, titulo: c.titulo, estado: c.estado, videos: c.videos.length, horas: Math.round(c.horas * 10) / 10, refritos: c.refritos.length, informe: c.informe,
+        grupos: c.grupos.map((g) => ({ grupo: g.nombre, videos: g.ids.length, horas: g.horas, conSubtitulos: g.conSubtitulos, plan: c.plan[g.clave] })), costo: c.costo }
+    },
+  },
+  {
+    nombre: 'aprobar_censo_canal', familia: 'accion',
+    descripcion: 'Con SU ok explícito: corre el plan del censo de un canal. Lo «entero» entra a la cola (cada video, su pieza, transcripción y destilado; los con subtítulos primero, a ritmo, y sigue solo hasta terminar); lo «resumen» queda en una pieza con título y descripción. Cambios: {"nombre del grupo": "entero" | "resumen" | "nada"}. Nunca lo apruebes sin que él lo diga.',
+    parametros: S({ canal: str('El canal, como en el censo («canal:@nombre»)'), cambios: { type: 'object', description: 'Opcional: grupo → entero | resumen | nada', additionalProperties: { type: 'string', enum: ['entero', 'resumen', 'nada'] } } }, ['canal']),
+    ejecutar: async (a, { db }) => (await import('../youtube-canal.ts')).aprobarCenso(db, String(a.canal), (a.cambios as Record<string, string>) ?? {}),
+    resumen: (a) => `aprobó el censo de ${a.canal}`,
+  },
+  {
+    nombre: 'ver_mapamundi', familia: 'lectura',
+    descripcion: 'El Mapamundi: el tablero de hexágonos con un grande de la historia en cada uno. Qué es suyo, qué no, su fuerza, las disputas que puede jugar ahora (con la postura del rival y la chance por la fuerza) y las que cerró, con su ley.',
+    parametros: S({}),
+    ejecutar: async (_, { db }) => (await import('../mapamundi.ts')).resumen(db),
+  },
+  {
+    nombre: 'disputar', familia: 'accion',
+    descripcion: 'Juega una disputa del Mapamundi (el id sale de ver_mapamundi). Por la fuerza (al azar con su fuerza contra la del rival) o por el discurso: su réplica, de como mucho 15 palabras, contra la postura del rival; la juzga el evaluador. Usá SUS palabras tal cual para el discurso, nunca las escribas vos. Devuelve si ganó, qué cambió en el tablero y la ficha: qué pasó de verdad, qué se llevó el ganador y la ley.',
+    parametros: S({ id: { type: 'number', description: 'La disputa' }, via: str('fuerza o discurso', { enum: ['fuerza', 'discurso'] }), texto: str('Su réplica (solo por discurso), con sus palabras') }, ['id', 'via']),
+    ejecutar: async (a, { db }) => (await import('../mapamundi.ts')).jugar(db, Number(a.id), { via: a.via === 'discurso' ? 'discurso' : 'fuerza', texto: a.texto == null ? undefined : String(a.texto) }),
+    resumen: (a) => `jugó la disputa ${a.id} por ${a.via}`,
+  },
+  {
+    nombre: 'seguir_en_feed', familia: 'accion',
+    descripcion: 'Suma una fuente a su feed con tope (o la saca con quitar=true): una cuenta de X («@cuenta»), un subreddit («r/nombre») o un canal de YouTube (su link). Lo de X entra además a su corpus. El feed muestra una cantidad fija por día (Afuera → Feed).',
+    parametros: S({ fuente: str('@cuenta, r/subreddit o el link del canal'), quitar: { type: 'boolean', description: 'true para dejar de seguirla' } }, ['fuente']),
+    ejecutar: async (a, { db }) => {
+      const f = await import('../feed.ts')
+      if (a.quitar) { const x = f.interpretarFuente(String(a.fuente)); const fila = db.prepare('SELECT id FROM feed_fuentes WHERE plataforma = ? AND ref = ?').get(x.plataforma, x.ref) as { id: number } | undefined; if (!fila) return { error: 'No la seguía' }; f.quitarFuente(db, fila.id); return { quitada: x.nombre } }
+      const r = f.sumarFuente(db, String(a.fuente))
+      void f.recolectar(db).catch(() => {})
+      return { siguiendo: r.nombre, plataforma: r.plataforma }
+    },
+    resumen: (a) => `${a.quitar ? 'dejó de seguir' : 'sumó al feed'} ${a.fuente}`,
+  },
+  {
+    nombre: 'ver_feed', familia: 'lectura',
+    descripcion: 'Su feed de hoy: por plataforma, lo que le toca ver (con tope fijo por día), cuánto ya vio y las fuentes que sigue.',
+    parametros: S({}),
+    ejecutar: async (_, { db }) => { const f = await import('../feed.ts'); return { hoy: f.feedDe(db).map((d) => ({ plataforma: d.plataforma, tope: d.tope, vistos: d.vistos, terminado: d.terminado, pendientes: d.items.filter((i) => i.voto == null).map((i) => ({ id: i.id, titulo: recorte(i.titulo, 120), url: i.url })) })), fuentes: f.fuentes(db).filter((x) => x.activa).map((x) => x.nombre) } },
+  },
+  {
+    nombre: 'contexto_pista', familia: 'accion',
+    descripcion: 'Anota el contexto que ya hay con una pista de los agentes («con la productora X ya hablé en el evento», «comentaron mi post»): sale de «Calentar primero» y el agente puede escribirle. Por id de pista (ver_misiones_agentes / las pistas).',
+    parametros: S({ pista: int('id de la pista'), contexto: str('Cómo se conocen o qué vieron de su trabajo') }, ['pista', 'contexto']),
+    ejecutar: async (a, { db }) => (await import('../agentes/contacto.ts')).anotarContexto(db, Number(a.pista), String(a.contexto)),
+    resumen: (a) => `anotó el contexto de la pista #${a.pista}`,
+  },
+  {
+    nombre: 'ver_criterios', familia: 'lectura',
+    descripcion: 'Los criterios con que se eligen y ordenan las bandas de sus runs, cada uno un personaje con su peso: La Urgente (urgencia), El Ambicioso (impacto), La Medidora (energía), El Entusiasta (ganas), La Curiosa (novedad), El Deudor (deuda). Con cuánto termina lo que empuja cada uno.',
+    parametros: S({}),
+    ejecutar: async (_, { db }) => (await import('../criterios.ts')).listar(db),
+  },
+  {
+    nombre: 'fijar_criterio', familia: 'accion',
+    descripcion: 'Cambia el peso (en %) de un criterio de las runs: «dale más peso a la urgencia», «que El Entusiasta pese menos». Los demás se reparten el resto. Clave: urgencia, impacto, energia, ganas, novedad o deuda.',
+    parametros: S({ clave: str('Clave del criterio', { enum: ['urgencia', 'impacto', 'energia', 'ganas', 'novedad', 'deuda'] }), peso: int('Peso nuevo, de 2 a 60 (%)') }, ['clave', 'peso']),
+    ejecutar: async (a, { db }) => (await import('../criterios.ts')).fijarPeso(db, String(a.clave), Number(a.peso)),
+    resumen: (a) => `puso ${a.clave} en ${a.peso} %`,
+  },
+  {
+    nombre: 'marcar_correo_atendido', familia: 'accion',
+    descripcion: 'Marca un mail como atendido (ya lo contestó o ya no hace falta): «ya le contesté a Pedro», «ese de la factura ya está». Con el id del correo, o con quién lo mandó / el asunto (toma el más reciente sin atender que coincida). atendido=false lo vuelve a la bandeja.',
+    parametros: S({ id: str('id del correo, si lo sabés'), de: str('Quién lo mandó (nombre o email)'), asunto: str('Parte del asunto'), atendido: { type: 'boolean', description: 'false = vuelve a pendiente' } }),
+    ejecutar: async (a, { db }) => {
+      let id = a.id ? String(a.id) : null
+      if (!id) {
+        const r = db.prepare(`SELECT id FROM correos WHERE atendido = 0 AND (? IS NULL OR de LIKE ?) AND (? IS NULL OR asunto LIKE ?) ORDER BY fecha DESC LIMIT 1`).get(a.de ?? null, `%${a.de ?? ''}%`, a.asunto ?? null, `%${a.asunto ?? ''}%`) as { id: string } | undefined
+        if (!r) return { error: 'No encuentro un mail sin atender que coincida' }
+        id = r.id
+      }
+      const c = db.prepare('SELECT de, asunto FROM correos WHERE id = ?').get(id) as { de: string; asunto: string } | undefined
+      if (!c) return { error: `No existe el correo ${id}` }
+      ;(await import('../google/correo.ts')).marcarAtendido(db, id, a.atendido !== false)
+      return { id, de: c.de, asunto: c.asunto, atendido: a.atendido !== false }
+    },
+    resumen: (_, r) => (r?.asunto ? `marcó atendido «${recorte(r.asunto, 40)}»` : 'buscó el mail'),
+  },
+  {
+    nombre: 'borrar_programado', familia: 'accion',
+    descripcion: 'Borra un encargo programado (por id, de ver_programados). Para pausarlo sin borrarlo, cambiar_programado con activo=false.',
+    parametros: S({ id: int('id del encargo programado') }, ['id']),
+    ejecutar: async (a, { db }) => (await import('../programados.ts')).borrarProgramado(db, a.id),
+    resumen: (a) => `borró el encargo programado #${a.id}`,
+  },
+  {
+    nombre: 'responder_pregunta', familia: 'accion',
+    descripcion: 'Anota su respuesta a una de las preguntas que Mastropiero le dejó (su cola de preguntas). Sin id, la que está esperando respuesta ahora.',
+    parametros: S({ id: int('id de la pregunta'), respuesta: str('Lo que contestó, con sus palabras') }, ['respuesta']),
+    ejecutar: async (a, { db }) => {
+      const p = await import('../preguntas.ts')
+      const id = a.id ?? p.siguientePregunta(db)?.id
+      if (!id) return { error: 'No hay ninguna pregunta esperando respuesta' }
+      const r = await p.responderPregunta(db, Number(id), String(a.respuesta))
+      return { id: r.id, pregunta: r.texto, respondida: true }
+    },
+    resumen: (_, r) => (r?.pregunta ? `anotó tu respuesta a «${recorte(r.pregunta, 40)}»` : 'buscó la pregunta'),
+  },
+  {
+    nombre: 'votar_criba', familia: 'accion',
+    descripcion: 'Vota una frase de una Criba del 72 desde el chat (1 a 6; null la borra): «a la 12 ponele un 5». Con el id de la criba (ver_cribas) y el número de la frase.',
+    parametros: S({ criba: int('id de la criba'), n: int('número de la frase (1–72)'), voto: { type: 'integer', description: '1 a 6' } }, ['criba', 'n']),
+    ejecutar: async (a, { db }) => {
+      const c = await import('../criba72.ts')
+      const s = c.empezar(db, Number(a.criba))
+      const r = c.votar(db, s.id, Number(a.n), a.voto == null ? null : Number(a.voto))
+      return { criba: a.criba, n: a.n, voto: a.voto ?? null, votadas: Object.keys(r.votos).length, frase: c.leerCriba(db, Number(a.criba))?.items[Number(a.n) - 1] ?? null }
+    },
+    resumen: (a) => `votó ${a.voto ?? '—'} a la frase ${a.n}`,
+  },
+  {
+    nombre: 'al_diario', familia: 'accion',
+    descripcion: 'Su diario propio (Fragua #166): el texto de una o varias notas de prensa (pegado, o de una foto de una página) se parte en notas, se traduce al castellano con el original al lado y queda con tema y territorio para que marque cuáles le importan (Saber → Diario). Los videos de páginas filmadas entran solos si los manda con «diario» o «prensa».',
+    parametros: S({ texto: str('El texto de la prensa, tal cual'), fecha: str('De qué día es el diario (YYYY-MM-DD), si no es hoy') }, ['texto']),
+    ejecutar: async (a, { db }) => (await (await import('../prensa.ts')).procesarPrensa(db, String(a.texto), { fecha: a.fecha, origen: 'chat' })).map((n) => ({ id: n.id, titular: n.titular, tema: n.tema, territorio: n.territorio, idioma: n.idioma, probable: n.sugerido })),
+    resumen: (_, r) => `pasó ${Array.isArray(r) ? r.length : 0} notas al diario`,
+  },
+  {
+    nombre: 'ver_diario', familia: 'lectura',
+    descripcion: 'Su diario propio de un día (o el último): las notas por tema que le importan o están por marcar (con la traducción), y su criterio aprendido (qué temas y territorios le importan).',
+    parametros: S({ fecha: str('YYYY-MM-DD (vacío: el último)') }),
+    ejecutar: async (a, { db }) => { const d = (await import('../prensa.ts')).diarioDe(db, a.fecha || null); return { dia: d.dia, temas: d.temas.map((t) => ({ tema: t.tema, notas: t.notas.map((n) => ({ id: n.id, titular: n.titular, territorio: n.territorio, importa: n.voto, probable: n.sugerido, texto: recorte(n.traduccion, 600) })) })), descartadas: d.descartadas.length, criterio: { temas: d.criterio.temas.slice(0, 6), territorios: d.criterio.territorios.slice(0, 6) } } },
+  },
+  {
+    nombre: 'ficha_empresa', familia: 'accion',
+    descripcion: 'La ficha de una empresa (Fragua #164): la crea si no existe y cambia lo que le pases. Datos: razón social, CIF, dirección (sale el link a Maps), web, redes, si cotiza. Puntaje objetivo 0–10 = promedio ponderado de criterios (Solvencia, Reputación, Cumplimiento, Encaje con sus proyectos, Acceso, u otros), cada uno con valor y nota; se recalcula solo. Autopuntaje: lo que la empresa dice de sí misma, aparte. Cribado en tres niveles: público (lo que publica), privado (registros, prensa, licitaciones) y personal (su lectura). sirve_a: ids de sus proyectos o personas a los que les sirve. Sin datos, devuelve la ficha como está.',
+    parametros: S({
+      nombre: str('Nombre de la empresa (o el id de su entidad)'), razon_social: str('Razón social'), cif: str('CIF/NIF'), direccion: str('Dirección postal'), web: str('Web'), redes: { type: 'array', items: { type: 'string' }, description: 'Links o usuarios de redes' },
+      cotiza: str('Ticker si cotiza (y la bolsa, «SAN · BME»)'), criterio: { type: 'object', description: 'Un criterio a puntuar', properties: { nombre: { type: 'string' }, valor: { type: 'number' }, peso: { type: 'number' }, nota: { type: 'string' } }, required: ['nombre'] },
+      autopuntaje: { type: 'number', description: 'Lo que declara la empresa de sí misma, 0–10' }, autopuntaje_fuente: str('De dónde sale el autopuntaje'),
+      publico: str('Cribado público'), privado: str('Cribado privado'), personal: str('Cribado personal: su lectura y si le sirve'), sirve_a: { type: 'array', items: { type: 'integer' }, description: 'ids de sus proyectos o personas' },
+    }, ['nombre']),
+    ejecutar: async (a, { db }) => {
+      const e = await import('../empresas.ts')
+      const c: any = {}
+      if (a.razon_social !== undefined) c.razonSocial = a.razon_social
+      if (a.cif !== undefined) c.cif = a.cif
+      if (a.direccion !== undefined) c.direccion = a.direccion
+      if (a.web !== undefined) c.web = a.web
+      if (a.redes !== undefined) c.redes = a.redes
+      if (a.cotiza !== undefined) { const [ticker, bolsa] = String(a.cotiza).split(/\s*[·|,]\s*/); c.cotiza = ticker ? { ticker, bolsa } : null }
+      if (a.criterio) c.criterio = a.criterio
+      if (a.autopuntaje !== undefined) c.autopuntaje = { valor: a.autopuntaje, fuente: a.autopuntaje_fuente }
+      if (a.publico !== undefined || a.privado !== undefined || a.personal !== undefined) c.cribado = { publico: a.publico, privado: a.privado, personal: a.personal }
+      if (a.sirve_a !== undefined) c.sirveA = a.sirve_a
+      const n = Number(a.nombre)
+      return Number.isInteger(n) && n > 0 ? e.guardarEmpresa(db, n, c) : e.ficharEmpresa(db, String(a.nombre), c)
+    },
+    resumen: (a) => `actualizó la ficha de ${a.nombre}`,
+  },
+  {
+    nombre: 'abrir_ficha_idea', familia: 'accion',
+    descripcion: 'Cuando tira una idea grande y vaga («clonar Revolut», «quiero hacer todo eso»), en el mismo turno y sin que lo pida: la ficha de idea con cuatro campos (qué es; qué parte es código y qué parte es permiso o licencia; qué se puede probar en 7 días con lo que ya tiene; quién es el primer cliente o usuario real). Queda como side quest que vence en 7 días, atada al proyecto si lo hay. Mostrale la ficha en tu respuesta.',
+    parametros: S({ idea: str('La idea, en una línea'), que_es: str('Qué es, concreto'), codigo_y_permiso: str('Qué parte es código y qué parte es licencia o permiso'), prueba_7_dias: str('Lo que se puede probar en 7 días con lo que ya tiene: verificable'), primer_cliente: str('El primer cliente o usuario real (con nombre si lo hay)'), proyecto: str('El proyecto al que pertenece, si hay') }, ['idea', 'prueba_7_dias']),
+    ejecutar: async (a, { db }) => { const r = (await import('../ideas.ts')).abrirFichaIdea(db, { idea: a.idea, queEs: a.que_es, codigoYPermiso: a.codigo_y_permiso, prueba7Dias: a.prueba_7_dias, primerCliente: a.primer_cliente, proyecto: a.proyecto }); return { mision: r.mision.id, vence: r.mision.vence, proyecto: r.proyecto, ficha: r.ficha } },
+    resumen: (a) => `abrió la ficha de idea «${recorte(a.idea ?? '', 50)}»`,
+  },
+  {
+    nombre: 'anotar_side_quest', familia: 'accion',
+    descripcion: 'Anota una side quest: un encargo chico que depende de dónde esté o qué haga («si pasás por una tienda de regalos, comprale X a Y»). El disparador es lo que la activa.',
+    parametros: S({ titulo: str('Qué hacer'), detalle: str('Detalle'), lugar: str('Un lugar concreto'), zona: str('Barrio o zona'), actividad: str('Actividad que la habilita: caminar, salir, viajar…'), cuando: str('Momento: fin de semana, a la tarde…'), vence: str('YYYY-MM-DD') }, ['titulo']),
+    ejecutar: (a, { db }) => { const m = anotarSideQuest(db, { titulo: a.titulo, detalle: a.detalle, disparador: { lugar: a.lugar, zona: a.zona, actividad: a.actividad, cuando: a.cuando }, vence: a.vence, creadaPor: 'mastropiero' }); return { ...misionCorta(m), _deshacer: { tabla: 'misiones', id: m.id } } },
+    resumen: (a) => `anotó la side quest «${recorte(a.titulo, 50)}»`,
+  },
+  {
+    nombre: 'preparar_run', familia: 'accion',
+    descripcion: 'Prepara una run a su pedido: interpreta lo que dijo, reúne contexto (y consulta a los agentes que conocen los proyectos incluidos), arma las bandas y las programa. Queda como propuesta hasta que arranque. Pasale su pedido tal cual en «texto».',
+    parametros: S({
+      texto: str('Su pedido en sus palabras'), fecha: str('YYYY-MM-DD si es para otro día (por ejemplo, mañana); vacío = hoy'), inicio: str('HH:MM de arranque'), fin: str('HH:MM de fin'), plantilla: str('Nombre de plantilla (por defecto «Mañana oficina»)'), duracion: int('Minutos'), banda: { type: 'array', items: { type: 'integer' }, description: 'Minutos por banda permitidos' },
+      libre: bool('Que vos elijas el largo de cada banda'), cantidad: int('Cuántas bandas'), intensidad: int('1–5'), energia: str('Cómo está'), dinero: { type: 'number', description: 'Plata disponible' },
+      recursos: str('Dónde está, qué tiene, si puede salir o llamar'), incluir: { type: 'array', items: { type: 'string' }, description: 'Proyectos o personas a meter (nombre, o «persona:Nombre» para crearla)' },
+      excluir: str('Lo que no quiere'), formato: str('Cómo quiere ver las tareas'),
+    }),
+    ejecutar: async (a, { db }) => {
+      const { run, misiones, avisos } = await prepararRun(db, a)
+      return { run: run.id, estado: run.estado, de: run.inicio, a: run.fin, resumen: run.resumen, agentes: run.agentes.map((x) => x.nombre), avisos, bandas: misiones.map((m) => `${m.inicio} ${m.titulo}`) }
+    },
+    resumen: (_, r) => (r?.run ? `preparó una run de ${r.de} a ${r.a} (${r.bandas.length} bandas)` : 'intentó preparar una run'),
+  },
+  {
+    nombre: 'rehacer_run', familia: 'accion', descripcion: 'Rehace la run viva con un cambio en palabras («más corta», «sacá lo de X», «más creativas»). Conserva lo fijado, lo marcado y lo que ya pasó.',
+    parametros: S({ cambio: str('El cambio que pidió'), id: int('id de la run; vacío = la viva') }, ['cambio']),
+    ejecutar: async (a, { db }) => {
+      const id = a.id ?? runActual(db)?.id
+      if (!id) return { error: 'No hay run viva para rehacer' }
+      const { run, misiones } = await rehacerRun(db, id, a.cambio)
+      return { run: run.id, de: run.inicio, a: run.fin, bandas: misiones.map((m) => `${m.inicio} ${m.titulo} [${m.estado}]`) }
+    },
+    resumen: () => 'rehízo la run',
+  },
+  {
+    nombre: 'arrancar_run', familia: 'accion', descripcion: 'Arranca la run propuesta (se corre a ahora si se tardó). Solo cuando él dice que arranca.',
+    parametros: S({ id: int('id; vacío = la propuesta de hoy') }),
+    ejecutar: (a, { db }) => {
+      const id = a.id ?? runActual(db)?.id
+      if (!id) return { error: 'No hay run propuesta' }
+      const r = arrancarRun(db, id)
+      return { run: r.id, de: r.inicio, a: r.fin }
+    },
+    resumen: (_, r) => (r?.run ? `arrancó la run (${r.de}–${r.a})` : 'intentó arrancar la run'),
+  },
+  {
+    nombre: 'cerrar_run', familia: 'accion', descripcion: 'Cierra la run en curso y escribe su reporte (va al corpus y calibra la próxima). Si la propuesta no se va a usar, descartala.',
+    parametros: S({ id: int('id; vacío = la viva'), descartar: bool('true para descartar una propuesta sin arrancar') }),
+    ejecutar: async (a, { db }) => {
+      const run = a.id ? leerRun(db, a.id) : runActual(db)
+      if (!run) return { error: 'No hay run viva' }
+      if (a.descartar || run.estado === 'propuesta') return (descartarRun(db, run.id), { descartada: run.id })
+      const r = await cerrarRun(db, run.id)
+      return { cerrada: run.id, reporte: r.texto }
+    },
+    resumen: (_, r) => (r?.descartada ? 'descartó la run propuesta' : r?.cerrada ? 'cerró la run con su reporte' : 'intentó cerrar la run'),
+  },
+  {
+    nombre: 'reporte_semanal', familia: 'accion', descripcion: 'Escribe el reporte de la semana (lo hecho, avance de primarias, runs, métricas, lo que otros deben).',
+    parametros: S({ semana: str('2026-W41; vacío = esta') }),
+    ejecutar: async (a, { db }) => ({ texto: (await reporteSemana(db, a.semana || semanaDe())).texto }),
+    resumen: () => 'escribió el reporte de la semana',
+  },
+  {
+    nombre: 'procesar_jugador', familia: 'accion',
+    descripcion: 'Procesa todo lo que sabés del jugador y propone su ficha: historia, inventario, candidatas a misión principal y primarias de la semana. Todo entra como sugerencia.',
+    parametros: S({}),
+    ejecutar: async (_, { db }) => procesarJugador(db),
+    resumen: (_, r) => (r ? `procesó al jugador: ${r.inventario} ítems, ${r.principales} principales y ${r.primarias} primarias sugeridas` : 'intentó procesar al jugador'),
+  },
+
+  {
+    nombre: 'sumar_ayudante', familia: 'accion',
+    descripcion: `Le suma a una primaria del jugador un ayudante de la liga que trabaja entre runs: un generativo (borradores, próximos pasos) o un buscador (lo que hay en su corpus). Uno nuevo de la clase, o uno existente por id.`,
+    parametros: S({ primaria: int('id de la primaria (activa)'), clase: str('Rol del ayudante nuevo: generativo (borradores), buscador (su corpus) o explorador (sale a la web)', { enum: ['generativo', 'buscador', 'explorador'] }), agente: str('id de un agente existente (en vez de forjar uno)') }, ['primaria']),
+    ejecutar: (a, { db }) => {
+      const r = sumarAyudante(db, a.primaria, { clase: a.clase, agenteId: a.agente })
+      return { ayudante: r.agente?.id, clase: r.agente?.clase, mision: r.mision.id }
+    },
+    resumen: (_, r) => (r?.ayudante ? `sumó a ${r.ayudante} como ayudante` : 'intentó sumar un ayudante'),
+  },
+  {
+    nombre: 'quitar_ayudante', familia: 'accion', descripcion: 'Saca un ayudante de una primaria (su misión de ayudante queda descartada; el agente sigue en la liga).',
+    parametros: S({ mision: int('id de la misión del ayudante') }, ['mision']),
+    ejecutar: (a, { db }) => (quitarAyudante(db, a.mision), { quitado: a.mision }),
+    resumen: () => 'sacó un ayudante',
+  },
+  {
+    nombre: 'pedir_aportes', familia: 'accion',
+    descripcion: 'Les pide ya un aporte a los ayudantes (de una primaria, o de todas las de la semana). Corre en el momento y gasta tokens de la liga, dentro del tope diario.',
+    parametros: S({ primaria: int('id de la primaria; vacío = todas') }),
+    ejecutar: async (a, { db }) => {
+      const r = await pedirAportes(db, { primariaId: a.primaria })
+      return { aportes: r.aportes.map((x) => ({ de: x.autor, para: x.titulo, texto: x.contenido.slice(0, 1500) })), fallas: r.fallas, frenado: r.frenado }
+    },
+    resumen: (_, r) => `pidió aportes: ${r?.aportes?.length ?? 0} nuevos${r?.fallas?.length ? `, ${r.fallas.length} fallaron` : ''}`,
+  },
+  {
+    nombre: 'ver_aportes', familia: 'lectura', descripcion: 'Los aportes que dejaron los ayudantes (de una primaria o de todas) y quiénes ayudan en cada primaria.',
+    parametros: S({ primaria: int('id de la primaria; vacío = todas') }),
+    ejecutar: (a, { db }) => ({
+      ayudantes: a.primaria ? ayudantesDe(db, a.primaria).map((x) => ({ mision: x.mision.id, agente: x.agente?.id, clase: x.agente?.clase })) : undefined,
+      aportes: aportes(db, { primariaId: a.primaria, limite: 8 }).map((x) => ({ id: x.id, de: x.autor, para: x.titulo, cuando: new Date(x.en).toLocaleString('es-AR'), texto: x.contenido.slice(0, 1200) })),
+    }),
+  },
+  {
+    nombre: 'ver_duplicados', familia: 'lectura', descripcion: 'Entidades que parecen la misma (mismo nombre o una es alias de otra), con cuál convendría que quede. Para fusionarlas, fusionar_entidades con su ok.',
+    parametros: S({}),
+    ejecutar: async (_, { db }) => duplicadosProbables(db, 20, (await import('../grafo/salud.ts')).paresPorGrafo(db)).map((g) => ({ motivo: g.motivo, queda: g.queda, entidades: g.entidades.map((e) => ({ id: e.id, nombre: e.nombre, tipo: e.tipo, piezas: e.piezas })) })),
+  },
+  {
+    nombre: 'editar_entidad', familia: 'accion',
+    descripcion: 'Corrige una entidad: nombre (el anterior queda como alias), tipo, notas, o sus alias: sumar, quitar o mover a otra entidad. Un alias es otro nombre de LA MISMA cosa; algo que solo aparece cerca (un país, una marca, un amigo) no es alias: quitalo. Cuando él te corrige quién o qué es algo.',
+    parametros: S({
+      id: int('id de la entidad'), nombre: str('Nombre correcto'), tipo: str('Tipo', { enum: [...TIPOS_ENTIDAD] }), notas: str('Notas (reemplazan las anteriores)'),
+      sumar_alias: { type: 'array', items: { type: 'string' }, description: 'Alias a sumar' },
+      quitar_alias: { type: 'array', items: { type: 'string' }, description: 'Alias que no son de esta entidad' },
+      mover_alias: { type: 'object', properties: { alias: { type: 'string' }, a: { type: 'integer', description: 'id de la entidad a la que sí pertenece' } }, description: 'Un alias que es de otra entidad' },
+    }, ['id']),
+    ejecutar: (a, { db }) => {
+      if (a.mover_alias?.alias) moverAlias(db, a.mover_alias.alias, a.id, a.mover_alias.a ?? null)
+      const e = editarEntidad(db, a.id, { nombre: a.nombre, tipo: a.tipo, notas: a.notas, sumarAlias: a.sumar_alias, quitarAlias: a.quitar_alias })
+      return { id: e.id, nombre: e.nombre, tipo: e.tipo, alias: e.alias }
+    },
+    resumen: (_, r) => `corrigió la entidad ${r?.nombre ?? ''}`,
+  },
+
+  // Destructivas
+  {
+    nombre: 'fusionar_entidades', familia: 'destructiva',
+    descripcion: 'Fusiona entidades duplicadas en una (la que queda absorbe piezas, misiones, inventario, alias y notas; las otras desaparecen). Requiere confirmación.',
+    parametros: S({ queda: int('id de la entidad que queda'), absorbe: { type: 'array', items: { type: 'integer' }, description: 'ids de las duplicadas' }, confirmado: bool('true solo si el operador confirmó') }, ['queda', 'absorbe']),
+    ejecutar: (a, { db }) => exigirConfirmacion(a, `fusiona ${a.absorbe?.length ?? 0} entidades en la #${a.queda}`) ?? (() => { const e = fusionarEntidades(db, a.queda, a.absorbe ?? []); return { id: e.id, nombre: e.nombre, tipo: e.tipo, alias: e.alias } })(),
+    resumen: (a, r) => (r?.requiere_confirmacion ? 'pidió confirmación para fusionar entidades' : `fusionó ${a.absorbe?.length ?? 0} duplicadas en ${r?.nombre ?? ''}`),
+  },
+  {
+    nombre: 'no_son_lo_mismo', familia: 'accion',
+    descripcion: 'Marca que dos o más entidades parecidas NO son la misma (para que no vuelvan a aparecer como duplicadas).',
+    parametros: S({ ids: { type: 'array', items: { type: 'integer' }, description: 'ids de las entidades' } }, ['ids']),
+    ejecutar: (a, { db }) => (noSonLoMismo(db, Array.isArray(a.ids) ? a.ids.map(Number) : []), { ok: true }),
+    resumen: () => 'anotó que no son la misma',
+  },
+
+  {
+    nombre: 'preguntarle_despues', familia: 'accion',
+    descripcion: 'Deja una pregunta para el jugador en su tarjeta de Hoy (la contesta cuando quiera, con un toque). Para lo que te falta saber y no urge preguntar ahora en la charla.',
+    parametros: S({ texto: str('La pregunta, corta'), por_que: str('Para qué te sirve saberlo'), opciones: { type: 'array', items: { type: 'string' }, description: 'De 2 a 5 opciones, si conviene elegir' } }, ['texto']),
+    ejecutar: (a, { db }) => ({ pregunta: encolarPregunta(db, { texto: a.texto, porQue: a.por_que, opciones: a.opciones, origen: 'chat' })?.id }),
+    resumen: (a) => `le dejó una pregunta: ${recorte(a.texto, 50)}`,
+  },
+  {
+    nombre: 'ver_directo', familia: 'lectura',
+    descripcion: 'Lo que viste y escuchaste con el Directo: la sesión prendida (sus últimos momentos) o los informes de las anteriores.',
+    parametros: S({ momentos: int('Cuántos momentos recientes (máx. 60)') }),
+    ejecutar: (a, { db }) => {
+      const s = sesionActiva(db)
+      return {
+        prendido: s ? { desde: new Date(s.inicio).toLocaleTimeString('es-AR'), momentos: momentosDirecto(db, s.id).slice(-Math.min(a.momentos ?? 20, 60)).map((m) => ({ tipo: m.tipo, hora: new Date(m.desde).toLocaleTimeString('es-AR'), app: m.app ?? undefined, actividad: m.actividad ?? undefined, detalle: m.detalle ?? undefined, nota: m.nota ?? undefined, texto: m.texto ? recorte(m.texto, 600) : undefined })) } : null,
+        informes: listarSesiones(db, 6).filter((x) => x.informe).map((x) => ({ cuando: new Date(x.inicio).toLocaleString('es-AR'), informe: recorte(x.informe!, 1500) })),
+      }
+    },
+  },
+  {
+    nombre: 'arrancar_bloque', familia: 'accion',
+    descripcion: 'Arranca un bloque de foco guiado cuando él lo dice («arranco 25 minutos con el informe»). Sin largo, usa su meta de bloque. Mientras dura, si el Directo ve que se fue del tema más de 3 minutos, le aviso una vez; al terminar va la tarjeta con cuánto sostuvo y el descanso. Solo si él lo pidió.',
+    parametros: S({ minutos: int('Cuántos minutos, si lo dijo'), tema: str('En qué, si lo dijo') }),
+    ejecutar: (a, { db }) => { const b = arrancarBloque(db, { minutos: a.minutos ?? null, tema: a.tema ?? null }); return { bloque: b.id, minutos: b.minutos, tema: b.tema, con_directo: b.sesionId != null } },
+    resumen: (_a, r) => `arrancó un bloque de ${r?.minutos ?? '?'} min`,
+  },
+  {
+    nombre: 'terminar_bloque', familia: 'accion',
+    descripcion: 'Corta el bloque de foco guiado antes de tiempo (cuando él lo dice). Devuelve la tarjeta: cuánto duró, cuánto sostuvo y el descanso que le toca; decísela.',
+    parametros: S({}),
+    ejecutar: (_a, { db }) => terminarBloque(db) ?? { error: 'No hay un bloque en curso' },
+    resumen: () => 'cerró el bloque',
+  },
+  {
+    nombre: 'ver_para_validar', familia: 'lectura',
+    descripcion: 'Lo que espera su ok, junto («Para validar»): lo que vio el Directo (tareas, personas, conexiones…), lo que contó, las sorpresas de La Mano, las propuestas de La Fragua. Por grupo: tipo, cuántas, las acciones posibles y los ítems con su id.',
+    parametros: S({}),
+    ejecutar: (_a, { db }) => {
+      const b = bandeja(db)
+      return {
+        total: b.total,
+        grupos: b.grupos.filter((g) => g.acciones).map((g) => ({ tipo: g.tipo, nombre: g.nombre, n: g.n, acciones: g.acciones!.map(([a]) => a), items: g.items.slice(0, 15).map((i) => ({ id: i.id, texto: recorte(i.texto, 140), sub: i.sub ? recorte(String(i.sub), 100) : undefined })) })),
+        en_su_seccion: b.grupos.filter((g) => !g.acciones).map((g) => `${g.nombre} (${g.n})`),
+      }
+    },
+  },
+  {
+    nombre: 'validar', familia: 'accion',
+    descripcion: 'Resuelve lo que espera su ok, como los botones de «Para validar»: cosas puntuales (items), un grupo entero (tipo + accion) o todo de una (todo + accion, pide confirmación). La acción es la del grupo (ver_para_validar): aceptar o descartar casi siempre; en La Mano, la respuesta (real, casualidad, actualizo…). Solo lo que él dijo: nunca decidas por él.',
+    parametros: S({
+      items: { type: 'array', items: S({ tipo: str('El tipo del grupo'), id: str('El id del ítem, tal cual'), accion: str('La acción') }, ['tipo', 'id', 'accion']), description: 'Las cosas puntuales' },
+      tipo: str('Un grupo entero: su tipo'),
+      accion: str('Para un grupo entero o para todo: aceptar o descartar'),
+      todo: bool('Todo lo que admite esa acción, de todos los grupos'),
+      confirmado: bool('Ya confirmó resolver todo'),
+    }),
+    ejecutar: async (a, { db }) => {
+      const xs = (Array.isArray(a.items) ? a.items : []).map((i: any) => ({ tipo: String(i.tipo), id: /^\d+$/.test(String(i.id)) ? Number(i.id) : String(i.id), accion: String(i.accion) }))
+      if (a.tipo || a.todo) {
+        if (!a.accion) return { error: 'Falta la acción (aceptar o descartar)' }
+        if (a.todo) { const c = exigirConfirmacion(a, `resuelve con «${a.accion}» todo lo que espera su ok`); if (c) return c }
+        xs.push(...pedidosDeGrupo(db, { tipo: a.tipo, todo: a.todo === true, accion: String(a.accion) }))
+      }
+      if (!xs.length) return { error: 'No encontré nada para resolver con eso (mirá ver_para_validar)' }
+      const r = await resolverLote(db, xs)
+      return { hechas: r.hechas, errores: r.errores.length ? r.errores : undefined, quedan: bandeja(db).total }
+    },
+    resumen: (_a, r) => (r?.requiere_confirmacion ? 'pidió confirmación para validar todo' : `validó ${r?.hechas ?? 0}${r?.errores?.length ? ` (${r.errores.length} no se pudieron)` : ''}`),
+  },
+  {
+    nombre: 'forjar_mejora', familia: 'accion',
+    descripcion: 'Lleva una propuesta de mejora (o un pedido) a La Fragua: escribe el cambio en una rama aparte, corre typecheck y tests, y deja el diff para que él lo lea. No toca lo que está andando; aplicarlo es decisión suya, desde La Fragua. Tarda unos minutos y avisa al terminar.',
+    parametros: S({ propuesta: int('id de la propuesta (listar_propuestas)'), pedido: str('Si no hay propuesta: la mejora en palabras') }),
+    ejecutar: (a, { db }) => {
+      // Import dinámico: index.ts importa este archivo.
+      void forjarMejora(db, { propuestaId: a.propuesta ?? null, pedido: a.pedido ?? null }).then(async (f) => { const { mensajeDeMastropiero, conversacionHoy } = await import('./index.ts'); mensajeDeMastropiero(db, conversacionHoy(db).id, `La forja #${f.id} terminó: ${f.estado === 'lista' ? 'pasa los tests, la podés leer y aplicar en La Fragua' : f.estado === 'rota' ? 'no pasa los tests' : 'no salió'}.`) }).catch(() => {})
+      return { empezada: true, aviso: 'Va a tardar unos minutos; aviso en Hoy cuando termine.' }
+    },
+    resumen: (a) => `llevó ${a.propuesta ? `la propuesta #${a.propuesta}` : 'una mejora'} a La Fragua`,
+  },
+  {
+    nombre: 'ver_brujula', familia: 'lectura',
+    descripcion: 'La brújula de hoy (tridente Cuerpo · Mente · Alma y el foco) y cómo rinde según sus runs (franjas, largo de bandas). Si te pregunta por dónde arrancar o cuándo rinde más.',
+    parametros: S({ rehacer: bool('true para armarla de nuevo con lo último') }),
+    ejecutar: async (a, { db }) => {
+      const b = a.rehacer ? await brujulaDelDia(db, { forzar: true }) : leerBrujula(db) ?? await brujulaDelDia(db)
+      return { brujula: b, rendimiento: textoDeRendimiento(perfilDeRendimiento(db)) || 'todavía sin datos suficientes' }
+    },
+  },
+  {
+    nombre: 'recomendar_lectura', familia: 'accion',
+    descripcion: 'El Mentor: de su Librería, qué leer, ver, jugar o estudiar ahora para lo que está empujando, ya convertido en banda o side quest. Quedan como sugerencias para que acepte.',
+    parametros: S({}),
+    ejecutar: async (_, { db }) => (await recomendar(db)).map((r) => ({ id: r.id, obra: r.titulo, accion: r.accion, por_que: r.porQue, como: r.como })),
+    resumen: () => 'le pidió recomendaciones al Mentor',
+  },
+  {
+    nombre: 'proponer_puentes', familia: 'accion',
+    descripcion: 'Puentes con su gente: a quiénes presentar entre sí y con quién retomar (con motivo real y un borrador). Quedan como sugerencias en Personas; nada se manda solo.',
+    parametros: S({}),
+    ejecutar: async (_, { db }) => (await proponerPuentes(db)).map((p) => ({ id: p.id, tipo: p.tipo, personas: p.personas.map((x) => x.nombre), motivo: p.motivo, mensaje: p.mensaje })),
+    resumen: () => 'propuso puentes con su gente',
+  },
+  {
+    nombre: 'ver_libreria', familia: 'lectura',
+    descripcion: 'Su Librería: libros, películas, series, videojuegos, papers y repositorios, con estado (quiero, en curso, terminado…) y valoración 1–12. Para recomendarle, armarle tareas o saber qué está leyendo.',
+    parametros: S({ tipo: str('Tipo', { enum: ['libro', 'pelicula', 'serie', 'videojuego', 'paper', 'repositorio'] }), estado: str('Estado', { enum: ['quiero', 'en_curso', 'terminado', 'abandonado', 'referencia'] }), q: str('Buscar') }),
+    ejecutar: (a, { db }) => listarObras(db, { tipo: a.tipo, estado: a.estado, q: a.q, limite: 40 }).map((o) => ({ id: o.id, tipo: o.tipo, titulo: o.titulo, autor: o.autor ?? undefined, estado: o.estado, valoracion: o.valoracion ?? undefined })),
+  },
+  {
+    nombre: 'agregar_obra', familia: 'accion',
+    descripcion: 'Suma una obra a su Librería cuando él la nombra («quiero leer X», «terminé la serie Y», «este repo está bueno»).',
+    parametros: S({ tipo: str('Tipo', { enum: ['libro', 'pelicula', 'serie', 'videojuego', 'paper', 'repositorio'] }), titulo: str('Título'), autor: str('Autor, director, estudio u owner'), estado: str('Estado', { enum: ['quiero', 'en_curso', 'terminado', 'abandonado', 'referencia'] }), valoracion: int('1 a 12, si la dio'), url: str('Link'), notas: str('Lo que dijo de la obra') }, ['tipo', 'titulo']),
+    ejecutar: (a, { db }) => agregarObra(db, { ...a, origen: 'operador' }),
+    resumen: (a) => `sumó «${recorte(a.titulo, 40)}» a la Librería`,
+  },
+  {
+    nombre: 'ver_economia', familia: 'lectura',
+    descripcion: 'La economía de la liga: cuánto ganó y gastó cada agente esta temporada (semana) y su saldo. Al cierre (lunes), los que pierden van a la banca y el mejor de una clase con trabajo acumulado se clona.',
+    parametros: S({}),
+    ejecutar: (_, { db }) => tablaEconomia(db).slice(0, 25).map((x) => ({ agente: x.nombre, clase: x.clase, estado: x.estado, temporada: x.temporada, saldo: x.saldo })),
+  },
+  {
+    nombre: 'ver_cuadernos', familia: 'lectura',
+    descripcion: 'Sus cuadernos (colecciones de fuentes para estudiar un tema) con sus fuentes y cuántas notas tienen.',
+    parametros: S({}),
+    ejecutar: (_, { db }) => listarCuadernos(db).map((c) => ({ id: c.id, titulo: c.titulo, fuentes: c.fuentes.map((f) => f.titulo), notas: c.notas })),
+  },
+  {
+    nombre: 'crear_cuaderno', familia: 'accion',
+    descripcion: 'Crea un cuaderno para estudiar un tema con fuentes elegidas: ids de piezas del corpus (buscalas antes con buscar_corpus) y/o URLs. Después se le pregunta con preguntar_cuaderno.',
+    parametros: S({ titulo: str('Nombre del cuaderno'), piezas: { type: 'array', items: { type: 'integer' }, description: 'ids de piezas' }, urls: { type: 'array', items: { type: 'string' }, description: 'Páginas web para sumar' } }, ['titulo']),
+    ejecutar: async (a, { db }) => {
+      const c = crearCuaderno(db, a.titulo)
+      await sumarFuentes(db, c.id, { piezas: a.piezas ?? [] })
+      for (const u of a.urls ?? []) await sumarFuentes(db, c.id, { url: u }).catch(() => {})
+      return leerCuaderno(db, c.id)
+    },
+    resumen: (a) => `creó el cuaderno «${recorte(a.titulo, 40)}»`,
+  },
+  {
+    nombre: 'preguntar_cuaderno', familia: 'lectura',
+    descripcion: 'Le pregunta a un cuaderno: responde solo con sus fuentes y cita de dónde sale cada cosa. Pasale su respuesta tal cual (con las citas).',
+    parametros: S({ cuaderno: int('id del cuaderno'), pregunta: str('La pregunta') }, ['cuaderno', 'pregunta']),
+    ejecutar: async (a, { db }) => {
+      const n = await preguntar(db, a.cuaderno, a.pregunta)
+      return { respuesta: n.texto, citas: n.citas.map((c) => ({ n: c.n, pieza: c.piezaId, titulo: c.titulo })) }
+    },
+  },
+  {
+    nombre: 'ver_bitacora', familia: 'lectura',
+    descripcion: 'Las entradas de su bitácora íntima que él eligió compartir con vos (las demás son privadas y no las ves). Solo si él te pide que las leas o habla de lo que escribió.',
+    parametros: S({ n: int('Cuántas (máx. 10)') }),
+    ejecutar: (a, { db }) => compartidas(db, Math.min(a.n ?? 5, 10)).map((e) => ({ fecha: e.fecha, animo: e.animo ?? undefined, texto: e.texto })),
+  },
+  {
+    nombre: 'ver_personas', familia: 'lectura',
+    descripcion: 'Su gente: vínculo, último contacto, a quién quería ver más seguido, lo pendiente con cada una y lo que les asignó.',
+    parametros: S({ q: str('Filtrar por nombre') }),
+    ejecutar: (a, { db }) => personas(db, { q: a.q || undefined, limite: 30 }).map((p) => ({ id: p.id, nombre: p.nombre, vinculo: p.vinculo ?? undefined, ultimo: p.ultimoContacto ?? undefined, dias: p.diasSinContacto ?? undefined, vencida: p.vencida || undefined, proxima: p.proxima ?? undefined, misiones: p.misiones.length ? p.misiones : undefined })),
+  },
+  {
+    nombre: 'ver_salud', familia: 'lectura',
+    descripcion: 'Cómo viene su cuerpo: un día (comidas con kcal y macros, ejercicio, sueño, peso, contra sus metas) y los 7 días anteriores. Cada registro trae su id (para corregir o borrar) y al pie va el último registro cargado.',
+    parametros: S({ fecha: str('YYYY-MM-DD; vacío = hoy') }),
+    ejecutar: (a, { db }) => {
+      const fecha = a.fecha || fechaLocal()
+      const d = resumenDia(db, fecha)
+      const ultimo = listarSalud(db, { limite: 1 })[0]
+      return { ...d, registros: d.registros.map((r) => ({ id: r.id, hora: r.hora, tipo: r.tipo, titulo: r.titulo, datos: r.datos })), semana: resumenSemana(db, fecha), ultimoRegistro: ultimo ? `${ultimo.fecha}${ultimo.hora ? ` ${ultimo.hora}` : ''} · ${ultimo.titulo}` : null }
+    },
+  },
+  {
+    nombre: 'ver_calendario', familia: 'lectura',
+    descripcion: 'Su calendario entre dos días: su Google Calendar y lo que Deprocast sabe con fecha (Línea, Radar con fechas de cierre, misiones que vencen, tareas de los Cien Días, horario fijo). Cada evento de Google trae su id (para editarlo o borrarlo); lo de Deprocast trae su origen (para agendar_en_calendario).',
+    parametros: S({ desde: str('YYYY-MM-DD; vacío = hoy'), hasta: str('YYYY-MM-DD; vacío = 7 días después de «desde»'), capas: str('Opcional: google, linea, radar, mision, plan, horario (separadas por coma)') }),
+    ejecutar: async (a, { db }) => {
+      const { itemsDelCalendario } = await import('../agenda.ts')
+      const desde = a.desde || fechaLocal()
+      const hasta = a.hasta || fechaLocal(new Date(`${desde}T12:00:00`).getTime() + 7 * 86_400_000)
+      const r = await itemsDelCalendario(db, desde, hasta, a.capas ? new Set(String(a.capas).split(',').map((x) => x.trim())) : undefined)
+      return { conectado: r.estado.conectado, aviso: r.aviso, items: r.items.filter((x) => !x.fondo).map((x) => ({ id: x.google ?? x.id, capa: x.capa, titulo: x.titulo, fecha: x.fecha, hora: x.hora, fin: x.fin, lugar: x.lugar, origen: x.ref && x.ref.tipo !== 'google' && x.ref.tipo !== 'pieza' ? `${x.ref.tipo}:${x.ref.id}` : x.id.startsWith('evento:') ? x.id : null, enGoogle: !!x.google })) }
+    },
+  },
+  {
+    nombre: 'crear_evento_calendario', familia: 'accion',
+    descripcion: 'Crea un evento en su Google Calendar. Sin hora = todo el día. Confirmá con él la fecha y la hora si las dijo con palabras («el viernes»).',
+    parametros: S({ titulo: str('Título'), fecha: str('YYYY-MM-DD'), hora: str('HH:MM; vacío = todo el día'), duracion_min: int('Duración en minutos (60 por defecto)'), lugar: str('Dónde'), descripcion: str('Nota') }, ['titulo', 'fecha']),
+    ejecutar: async (a) => ({ creado: await (await import('../agenda.ts')).crearEvento({ titulo: a.titulo, fecha: a.fecha, hora: a.hora || null, duracionMin: a.duracion_min || null, lugar: a.lugar || null, descripcion: a.descripcion || null }) }),
+    resumen: (a) => `agendó «${recorte(a.titulo ?? '', 40)}» el ${a.fecha}${a.hora ? ` a las ${a.hora}` : ''}`,
+  },
+  {
+    nombre: 'editar_evento_calendario', familia: 'accion',
+    descripcion: 'Cambia un evento de su Google Calendar (el id sale de ver_calendario): título, fecha, hora, duración, lugar o nota. Solo lo que cambia.',
+    parametros: S({ id: str('id del evento de Google'), titulo: str('Título nuevo'), fecha: str('YYYY-MM-DD'), hora: str('HH:MM; «todo el día» = vacío'), duracion_min: int('Duración en minutos'), lugar: str('Dónde'), descripcion: str('Nota') }, ['id']),
+    ejecutar: async (a) => ({ editado: await (await import('../agenda.ts')).editarEvento(String(a.id), { ...(a.titulo ? { titulo: a.titulo } : {}), ...(a.fecha ? { fecha: a.fecha } : {}), ...(a.hora !== undefined ? { hora: a.hora || null } : {}), ...(a.duracion_min ? { duracionMin: a.duracion_min } : {}), ...(a.lugar !== undefined ? { lugar: a.lugar || null } : {}), ...(a.descripcion !== undefined ? { descripcion: a.descripcion || null } : {}) }) }),
+    resumen: (a) => `cambió un evento del calendario${a.fecha ? ` al ${a.fecha}` : ''}`,
+  },
+  {
+    nombre: 'borrar_evento_calendario', familia: 'destructiva',
+    descripcion: 'Borra un evento de su Google Calendar. Primero mostrale cuál (título, día y hora de ver_calendario) y pedile confirmación.',
+    parametros: S({ id: str('id del evento de Google'), titulo: str('El título, para confirmar'), confirmado: bool('true solo si el operador confirmó') }, ['id']),
+    ejecutar: async (a, { db }) => {
+      const c = exigirConfirmacion(a, `borra de tu calendario «${a.titulo ?? a.id}»`)
+      if (c) return c
+      await (await import('../agenda.ts')).borrarEvento(db, String(a.id))
+      return { borrado: a.id }
+    },
+  },
+  {
+    nombre: 'agendar_en_calendario', familia: 'accion',
+    descripcion: 'Lleva algo de Deprocast a su Google Calendar: una oportunidad del Radar, un evento de la Línea o una misión (el origen sale de ver_calendario o de la pantalla). Si ya estaba, lo actualiza; no duplica.',
+    parametros: S({ origen: str('oportunidad | evento | mision', { enum: ['oportunidad', 'evento', 'mision'] }), id: int('id'), fecha: str('YYYY-MM-DD, si no tiene o querés otra'), hora: str('HH:MM, si querés') }, ['origen', 'id']),
+    ejecutar: async (a, { db }) => ({ agendado: await (await import('../agenda.ts')).llevarAGoogle(db, a.origen, Number(a.id), { ...(a.fecha ? { fecha: a.fecha } : {}), ...(a.hora ? { hora: a.hora } : {}) }) }),
+    resumen: (a) => `llevó ${a.origen} #${a.id} a su calendario`,
+  },
+  {
+    nombre: 'ver_aprendizajes', familia: 'lectura',
+    descripcion: 'Su Academia: cada dominio con su nivel del tutor (1 a 6), el tema que sigue, si el examen está habilitado, minutos y última práctica; las sugerencias pendientes; con un tema, también sus recursos (Librería y corpus).',
+    parametros: S({ tema: str('Un tema, para ver sus recursos') }),
+    ejecutar: async (a, { db }) => {
+      const ac = await import('../academia.ts')
+      return {
+        dominios: ac.listarDominios(db).map((d) => ({ id: d.id, tema: d.tema, estado: d.estado, nivel: `${d.tutorNivel} (${d.nivelNombre})`, sigue: d.temaSiguiente, clases: d.clases, examen: d.examen, idioma: d.idioma || undefined, minutos: d.minutos, ultima: d.ultima, tarjetas_hoy: d.tarjetasHoy })),
+        sugeridos: ac.sugeridosDe(db).map((d) => ({ id: d.id, tema: d.tema, por_que: ac.textoSugerencia(d) })),
+        recursos: a.tema ? recursosDe(db, a.tema) : undefined,
+      }
+    },
+  },
+  {
+    nombre: 'preparar_sesion_tutor', familia: 'accion',
+    descripcion: 'Deja lista la próxima clase (o el examen, si está habilitado) de un dominio de su Academia, con su visual en la cola del Taller. Abrirla después es instantáneo, desde Aprender → Academia.',
+    parametros: S({ tema: str('El dominio («Electricidad», «Drones»)'), examen: { type: 'boolean', description: 'true = el examen del nivel' } }, ['tema']),
+    ejecutar: async (a, { db }) => {
+      const ac = await import('../academia.ts')
+      const q = String(a.tema).toLowerCase()
+      const d = ac.listarDominios(db).find((x) => x.tema.toLowerCase() === q) ?? ac.listarDominios(db).find((x) => x.tema.toLowerCase().includes(q))
+      if (!d) return { error: `No hay un dominio «${a.tema}» en su Academia: crealo primero con crear_aprendizaje` }
+      if (d.idioma) return { error: 'Los idiomas tienen su propio tutor: está en Aprender → Idiomas' }
+      const s = await ac.prepararSesionTutor(db, d.id, { examen: !!a.examen, prioridadVisual: 5 })
+      return { sesion: s.id, tema: s.tema, nivel: s.nivel, tipo: s.tipo, preguntas: s.paquete.preguntas.length, visual: ac.visualDe(db, s), donde: 'Aprender → Academia' }
+    },
+    resumen: (a) => `preparó una clase de ${recorte(a.tema, 40)}`,
+  },
+  {
+    nombre: 'ver_finanzas', familia: 'lectura',
+    descripcion: 'Sus números de un mes: ingresos, gastos, por categoría, por proyecto (cuánto deja o cuesta cada uno), avance y ritmo hacia su meta, y los últimos movimientos.',
+    parametros: S({ mes: str('YYYY-MM; vacío = este mes') }),
+    ejecutar: (a, { db }) => {
+      const mes = a.mes || fechaLocal().slice(0, 7)
+      return { ...resumenMes(db, mes), ritmo: ritmoMeta(db), porProyecto: resumenPorProyecto(db, mes), ultimos: listarMovimientos(db, { mes, limite: 15 }).map((m) => ({ fecha: m.fecha, monto: m.monto, categoria: m.categoria, descripcion: m.descripcion, proyecto: m.entidad ?? undefined })) }
+    },
+  },
+  {
+    nombre: 'ver_gemelo', familia: 'lectura',
+    descripcion: 'Tu gemelo predictivo: las predicciones de un día (con probabilidad y si pasaron) y la curva «te conozco». Si él pregunta cuánto lo conocés o qué predijiste.',
+    parametros: S({ fecha: str('YYYY-MM-DD; vacío = hoy') }),
+    ejecutar: (a, { db }) => {
+      const f = a.fecha || fechaLocal()
+      const c = curva(db, f, 14)
+      return { te_conozco: c.total, calificadas: c.calificadas, predicciones: prediccionesDe(db, f).map((p) => ({ texto: p.texto, probabilidad: p.probabilidad, resultado: p.resultado, estado: p.estado, nota: p.nota ?? undefined })) }
+    },
+  },
+  {
+    nombre: 'buscar_web', familia: 'lectura',
+    descripcion: 'Busca en la web (para investigar algo que no está en su corpus: datos, gente, lugares, noticias). Devuelve resultados con link; para leer una página, leer_pagina.',
+    parametros: S({ consulta: str('Qué buscar'), n: int('Cuántos resultados (máx. 10)') }, ['consulta']),
+    ejecutar: async (a, { db }) => ({ con_buscador: hayBuscadorWeb(), resultados: (await buscarWeb(db, a.consulta, { n: Math.min(a.n ?? 6, 10) })).map((r) => ({ titulo: r.titulo, url: r.url, extracto: r.extracto })) }),
+    resumen: (a, r) => `buscó en la web «${recorte(a.consulta, 40)}» → ${r?.resultados?.length ?? 0}`,
+  },
+  {
+    nombre: 'buscar_en', familia: 'lectura',
+    descripcion: 'Busca adentro de una plataforma, sin cuenta: reddit (posts con su texto), youtube (videos con vistas y duración), github (repos; «issues: …» para issues y PRs), x (tweets, por sus hilos públicos), linkedin (perfiles, empresas, posts, empleos; «personas: …» o «empresas: …» para solo eso), instagram y facebook (perfiles y posts públicos, por buscadores) o web; o alexandria (las herramientas de datos de Firecrawl que sirven para eso: proveedor, capacidad, entradas y precio; después, usar_alexandria). Devuelve links reales; para leer uno, leer_pagina.',
+    parametros: S({ plataforma: str('Dónde', { enum: ['web', 'reddit', 'youtube', 'github', 'x', 'linkedin', 'instagram', 'facebook', 'alexandria'] }), consulta: str('Qué buscar'), n: int('Cuántos (máx. 20)') }, ['plataforma', 'consulta']),
+    ejecutar: async (a, { db }) => {
+      const ex = await import('../explorar/index.ts')
+      try {
+        const r = await ex.buscar(db, String(a.plataforma ?? 'web'), String(a.consulta ?? ''), { n: Number(a.n) || 8 })
+        return { plataforma: r.plataforma, via: r.via, aviso: r.aviso, resultados: r.items.map((x) => ({ titulo: x.titulo, url: x.url, autor: x.autor, fecha: x.fecha?.slice(0, 10), texto: x.texto ? recorte(x.texto.replace(/\s+/g, ' '), 500) : undefined, ...(x.datos ?? {}) })) }
+      } catch (e) { return { error: e instanceof Error ? e.message : String(e) } }
+    },
+    resumen: (a, r) => `buscó en ${a.plataforma} «${recorte(a.consulta, 40)}» → ${r?.resultados?.length ?? 0}`,
+  },
+  {
+    nombre: 'usar_alexandria', familia: 'accion',
+    descripcion: 'Corre una herramienta de Alexandria (Firecrawl): datos de 430 proveedores (registros públicos, empresas, finanzas, podcasts, papers…). Primero buscala con buscar_en plataforma «alexandria» (gratis), que da el proveedor, la capacidad, sus entradas y su precio. Usarla GASTA créditos de su plan gratis de Firecrawl: decile cuánto cuesta y pedile el ok antes.',
+    parametros: S({ proveedor: str('El proveedor (de buscar_en alexandria)'), capacidad: str('La capacidad (de buscar_en alexandria)'), opciones: { type: 'object', description: 'Los parámetros de la herramienta' } }, ['proveedor', 'capacidad']),
+    ejecutar: async (a, { db: _db }) => {
+      const { usarAlexandria } = await import('../explorar/firecrawl.ts')
+      const { pedirSeguro } = await import('../explorar/red.ts')
+      try {
+        const r = await usarAlexandria((u, i) => pedirSeguro(u, i), String(a.proveedor ?? ''), String(a.capacidad ?? ''), a.opciones ?? {})
+        const datos = JSON.stringify(r.datos)
+        return { creditos: r.creditos, datos: datos.length > 12_000 ? `${datos.slice(0, 12_000)}…` : r.datos }
+      } catch (e) { return { error: e instanceof Error ? e.message : String(e) } }
+    },
+    resumen: (a) => `usó Alexandria: ${a.proveedor} · ${a.capacidad}`,
+  },
+  {
+    nombre: 'explorar', familia: 'lectura',
+    descripcion: 'Lista lo de algo en una plataforma, sin cuenta: reddit + subreddit (los posts de «nombre», «nombre/top» o «nombre/new»), youtube + canal (los videos de «@canal»), github + repos (los repos de un usuario u organización) o github + issues (los issues abiertos de «dueño/repo»).',
+    parametros: S({ plataforma: str('Dónde', { enum: ['reddit', 'youtube', 'github'] }), que: str('Qué listar', { enum: ['subreddit', 'canal', 'repos', 'issues'] }), id: str('De quién: el subreddit, el canal, el usuario o el repo'), n: int('Cuántos (máx. 25)') }, ['plataforma', 'que', 'id']),
+    ejecutar: async (a, { db }) => {
+      const ex = await import('../explorar/index.ts')
+      try {
+        const r = await ex.listar(db, String(a.plataforma ?? ''), String(a.que ?? ''), String(a.id ?? ''), { n: Number(a.n) || 10 })
+        return { plataforma: r.plataforma, via: r.via, resultados: r.items.map((x) => ({ titulo: x.titulo, url: x.url, autor: x.autor, fecha: x.fecha?.slice(0, 10), texto: x.texto ? recorte(x.texto.replace(/\s+/g, ' '), 300) : undefined, ...(x.datos ?? {}) })) }
+      } catch (e) { return { error: e instanceof Error ? e.message : String(e) } }
+    },
+    resumen: (a, r) => `exploró ${a.plataforma} · ${a.que} ${recorte(a.id, 30)} → ${r?.resultados?.length ?? 0}`,
+  },
+  {
+    nombre: 'leer_pagina', familia: 'lectura',
+    descripcion: 'Lee cualquier link en Markdown limpio (sin menús ni pies): páginas comunes y las que se arman con JavaScript, Google Docs/Sheets/Slides, PDF, Wikipedia, un hilo de Reddit con comentarios, un video de YouTube con su transcripción, un repo de GitHub con su README o un issue con sus comentarios, un tweet, una empresa o artículo de LinkedIn, la vista previa de Instagram o Facebook. De a tramos de unos 10.000 caracteres. Si la respuesta trae `sigue`, hay más: pedí el tramo siguiente con desde=sigue hasta llegar al final (no le digas que se corta: seguí leyendo). Si el link ya está guardado en el corpus (los que él manda se guardan enteros solos), lee lo guardado, completo.',
+    parametros: S({ url: str('URL'), desde: int('Desde qué carácter seguir (el `sigue` del tramo anterior); vacío = desde el principio') }, ['url']),
+    ejecutar: async (a, { db }) => {
+      const { leer, normalizarUrl, tramo } = await import('../lector/index.ts')
+      const guardada = db.prepare('SELECT id, titulo, contenido FROM corpus WHERE origen_id = ?').get(`url:${normalizarUrl(a.url)}`) as { id: number; titulo: string; contenido: string } | undefined
+      if (guardada?.contenido?.trim()) return { titulo: guardada.titulo, pieza: guardada.id, ...tramo(guardada.contenido, a.desde ?? 0) }
+      // Por explorar (plan v31): elige el canal por el sitio y, si uno falla, prueba el siguiente (Jina, Exa…).
+      const ex = await import('../explorar/index.ts')
+      const l = await ex.leerLink(db, a.url).catch(async (e) => {
+        if (e instanceof ex.ErrorExplorar && ['NO_ENCONTRADO', 'ENTRADA_MALA'].includes(e.codigo)) return { error: e.message }
+        const v = await leer(a.url) // el lector propio, como antes, por si todo lo demás falló
+        return v.markdown ? { titulo: v.titulo, markdown: v.markdown, aviso: v.aviso, via: 'el lector propio' } : { error: v.aviso ?? (e instanceof Error ? e.message : 'No pude leer esa página') }
+      })
+      if ('error' in l) return { error: l.error }
+      // Una página que devuelve un error (un JSON con estadoHttp 409, «nombre_ocupado»…) no es contenido (Fragua #191).
+      const err = (await import('../fallos.ts')).errorEnRespuesta(l.markdown)
+      if (err) return { error: `El sitio respondió ${err.estado ?? 'con un error'}${err.codigo ? ` (${err.codigo})` : ''}: ${err.mensaje}`, salida: l.markdown.slice(0, 600) }
+      return { titulo: l.titulo, ...tramo(l.markdown, a.desde ?? 0), aviso: l.aviso, via: l.via }
+    },
+    resumen: (a, r) => `leyó ${recorte(a.url, 50)}${r?.total > (r?.hasta ?? 0) ? ` (${Math.round((r.hasta / r.total) * 100)} %)` : ''}`,
+  },
+  {
+    nombre: 'guardar_link', familia: 'accion',
+    descripcion: 'Lee un link y lo guarda en el corpus en Markdown (una vez por URL). Si es un sitio con índice (documentación, blog, wiki), lo rastrea (hasta 20 páginas) y arma un cuaderno. Los links que él escribe ya se guardan solos: usalo para uno que encontraste vos o si pide rastrear.',
+    parametros: S({ url: str('URL'), nota: str('Para qué lo guarda, si lo dijo'), rastrear: bool('true para rastrear el sitio aunque no parezca uno con índice; false para no rastrear') }, ['url']),
+    ejecutar: async (a, { db }) => {
+      const { procesarLink } = await import('../lector/index.ts')
+      const r = await procesarLink(db, a.url, { nota: a.nota, rastrear: typeof a.rastrear === 'boolean' ? a.rastrear : undefined })
+      return { pieza: r.piezaId, nueva: r.nueva, titulo: r.lectura?.titulo, palabras: r.lectura?.palabras, aviso: r.lectura?.aviso, rastreando: r.rastreando, md: `/api/corpus/${r.piezaId}.md` }
+    },
+    resumen: (a) => `guardó ${recorte(a.url, 50)}`,
+  },
+  {
+    nombre: 'importar_youtube', familia: 'accion',
+    descripcion: 'Importa de YouTube: uno o varios videos, o un canal entero (todos sus videos, hasta «max_por_canal»). Cada video entra con su transcripción y se analiza solo: qué plantea, si el título cumple, ideas (protoquántomos), personas y las fuentes que recomienda (que también se leen). La nube no puede leer YouTube: la transcripción la trae el servicio de transcripciones o su compu (npm run mastro -- youtube <url de la nube>). Los links de YouTube que él escribe ya entran solos: usalo para un canal con límite o para varios de una.',
+    parametros: S({ links: str('Los links (videos o canales), separados por espacios o saltos de línea'), max_por_canal: int('Cuántos videos traer de cada canal (por defecto 50; para «todos», hasta 5000)'), dominio: str('El bloque al que alimenta (idiomas, productividad, ia, racionalidad, filosofía, negocio…): sus videos lo llevan como etiqueta') }, ['links']),
+    ejecutar: async (a, { db }) => (await import('../youtube.ts')).importarYoutube(db, String(a.links ?? ''), { max: Number(a.max_por_canal) || null, dominio: a.dominio || null }),
+    resumen: (a) => `importó de YouTube ${recorte(String(a.links ?? ''), 50)}`,
+  },
+  {
+    nombre: 'ver_encargos', familia: 'lectura',
+    descripcion: 'Sus encargos de transformación con IA para clientes (discovery): cliente, área por la que se empieza, estado, entrevistas, logs y procesos. Con id: la ficha entera (áreas puntuadas, as-is, to-be con su resumen, KPIs, sombra por regla, champions).',
+    parametros: S({ id: int('id del encargo (opcional)') }),
+    ejecutar: async (a, { db }) => {
+      const d = await import('../discovery.ts')
+      if (!a.id) return d.listarEncargos(db)
+      const f = d.fichaEncargo(db, a.id)
+      const { logComoTexto } = await import('../discovery-logs.ts')
+      return { ...f, logs: f.logs.map((l) => ({ id: l.id, nombre: l.nombre, resumen: l.analisis ? logComoTexto(l.analisis, l.nombre) : null })) }
+    },
+  },
+  {
+    nombre: 'crear_encargo', familia: 'accion',
+    descripcion: 'Abre un encargo de transformación con IA para un cliente (crea la entidad del cliente si no existe). Después se suman áreas, entrevistas, logs y documentos.',
+    parametros: S({ cliente: str('Nombre del cliente (empresa o estudio)'), nombre: str('Nombre del encargo (opcional)'), departamento: str('Por dónde se empieza (opcional)'), notas: str('Contexto (opcional)') }, ['cliente']),
+    ejecutar: async (a, { db }) => { const e = (await import('../discovery.ts')).crearEncargo(db, a); return { id: e.id, nombre: e.nombre, cliente: e.cliente } },
+    resumen: (a) => `abrió un encargo para ${a.cliente}`,
+  },
+  {
+    nombre: 'puntuar_area', familia: 'accion',
+    descripcion: 'Carga o actualiza un área del cliente con sus números (volumen de procesos por mes, costo del área por mes, cuántas áreas tocan sus procesos) para decidir por dónde empezar.',
+    parametros: S({ encargo: int('id del encargo'), area: str('Nombre del área'), volumen_mes: int('Veces por mes'), costo_mes: int('Costo por mes'), alcance: int('Cuántas áreas toca') }, ['encargo', 'area']),
+    ejecutar: async (a, { db }) => (await import('../discovery.ts')).guardarArea(db, a.encargo, { nombre: a.area, volumenMes: a.volumen_mes, costoMes: a.costo_mes, alcance: a.alcance }),
+  },
+  {
+    nombre: 'guia_de_entrevista', familia: 'accion',
+    descripcion: 'Arma la guía de entrevista de un área del cliente: lo que hay que preguntar (volumen y costo, sistemas, traspasos, excepciones, lo no escrito, aprobaciones, dependencias, champions) y lo que el log contradice.',
+    parametros: S({ encargo: int('id del encargo'), area: str('El área') }, ['encargo', 'area']),
+    ejecutar: async (a, { db }) => { const g = await (await import('../discovery.ts')).guiaDeEntrevista(db, a.encargo, a.area); return { piezaId: g.piezaId, guia: g.md } },
+  },
+  {
+    nombre: 'armar_asis', familia: 'accion',
+    descripcion: 'Arma el as-is de un área cruzando los logs, las entrevistas y la documentación del encargo: los pasos reales y lo que no estaba documentado.',
+    parametros: S({ encargo: int('id del encargo'), area: str('El área') }, ['encargo', 'area']),
+    ejecutar: async (a, { db }) => { const r = await (await import('../discovery.ts')).armarAsis(db, a.encargo, a.area); return { proceso: r.proceso.id, resumen: r.proceso.resumen, hallazgos: r.hallazgos } },
+  },
+  {
+    nombre: 'armar_tobe', familia: 'accion',
+    descripcion: 'Arma el to-be de un proceso: cada paso se borra, pasa a código, a un agente o queda en una persona, con su porqué.',
+    parametros: S({ proceso: int('id del proceso') }, ['proceso']),
+    ejecutar: async (a, { db }) => { const p = await (await import('../discovery.ts')).armarTobe(db, a.proceso); return { resumen: p.resumen, pasos: p.pasosTobe } },
+  },
+  {
+    nombre: 'hoja_de_valor', familia: 'lectura',
+    descripcion: 'La hoja de valor de un encargo en Markdown (áreas, resumen del rediseño, KPIs con línea de base y objetivo, y el camino sombra → vivo): lo que el cliente lleva a su directorio.',
+    parametros: S({ encargo: int('id del encargo') }, ['encargo']),
+    ejecutar: async (a, { db }) => ({ md: (await import('../discovery.ts')).hojaDeValor(db, a.encargo) }),
+  },
+  {
+    nombre: 'ver_suenos', familia: 'lectura',
+    descripcion: 'Sus sueños: los últimos (con lo que se leyó de cada uno: escenas, personas, símbolos, emociones, fuente y cruce con el día anterior), los símbolos que vuelven, quién aparece y las emociones por semana.',
+    parametros: S({}),
+    ejecutar: async (_a, { db }) => {
+      const v = (await import('../suenos.ts')).vistaSuenos(db)
+      return { total: v.total, lucidos: v.lucidos, simbolos: v.simbolos.map((s) => `${s.k} (${s.n})`), personas: v.personas.map((p) => `${p.k} (${p.n})`), fuentes: v.fuentes.map((f) => `${f.k} (${f.n})`), ultimos: v.suenos.slice(0, 8).map((s) => ({ id: s.id, fecha: s.fecha, texto: s.texto.slice(0, 400), leido: s.destilado })) }
+    },
+  },
+  {
+    nombre: 'anotar_sueno', familia: 'accion',
+    descripcion: 'Guarda un sueño que te cuenta: lo que soñó durmiendo (no un deseo ni una meta), en sus palabras, sin resumirlo, con la fecha en que se despertó.',
+    parametros: S({ texto: str('El sueño, como lo contó'), fecha: str('YYYY-MM-DD; vacío = hoy'), lucido: { type: 'boolean', description: 'Si se dio cuenta de que soñaba' } }, ['texto']),
+    ejecutar: async (a, { db }) => {
+      const sn = await import('../suenos.ts')
+      const s = await sn.registrarSueno(db, { texto: a.texto, fecha: a.fecha ?? null, lucido: a.lucido ?? null, origen: 'chat' })
+      if ((await import('../reproceso.ts')).enLaNube()) void sn.destilarSueno(db, s.id).catch(() => {})
+      return { id: s.id, fecha: s.fecha }
+    },
+    resumen: () => 'guardó un sueño',
+  },
+  {
+    nombre: 'ver_modelos', familia: 'lectura',
+    descripcion: 'Su consejo de modelos (1 a 3 personas que toma de referencia) con el resumen y los principios de su manual operativo.',
+    parametros: S({}),
+    ejecutar: async (_a, { db }) => { const m = await import('../modelos.ts'); return m.listarModelos(db).map((x) => ({ id: x.id, nombre: x.nombre, manual: m.resumenManual(x) })) },
+  },
+  {
+    nombre: 'que_haria', familia: 'lectura',
+    descripcion: '¿Qué haría uno de sus modelos en esta situación? Responde desde el manual operativo de esa persona (qué haría, por qué, el primer paso y qué evitaría). Útil en decisiones y al armar una run.',
+    parametros: S({ modelo: str('Nombre o id del modelo'), situacion: str('La situación o decisión, con contexto') }, ['modelo', 'situacion']),
+    ejecutar: async (a, { db }) => (await import('../modelos.ts')).queHaria(db, a.modelo, a.situacion),
+  },
+  {
+    nombre: 'sumar_modelo', familia: 'accion',
+    descripcion: 'Suma una persona a su consejo de modelos (hasta 3). Solo si él lo pide.',
+    parametros: S({ nombre: str('Nombre de la persona') }, ['nombre']),
+    ejecutar: async (a, { db }) => { const m = (await import('../modelos.ts')).sumarModelo(db, { nombre: a.nombre }); return { id: m.id, nombre: m.nombre, aviso: 'El manual se arma desde Jugador → Modelos (en la nube).' } },
+    resumen: (a) => `sumó a ${a.nombre} a su consejo`,
+  },
+  {
+    nombre: 'ver_evidencia', familia: 'lectura',
+    descripcion: 'Su libro de evidencia: las identidades que eligió («soy alguien que…»), su historia vieja y los hechos que las votan (bandas, hábitos, misiones, prácticas y lo anotado) en 30 días y por semana. También su foco según el Directo (bloque más largo, cambios por hora, minutos en apps de estímulo, meta de bloque).',
+    parametros: S({}),
+    ejecutar: async (_a, { db }) => {
+      const f = (await import('../foco.ts')).tendenciaFoco(db, 14)
+      return {
+        identidades: (await import('../evidencia.ts')).libroDeEvidencia(db).map((i) => ({ id: i.id, frase: i.frase, historia_vieja: i.historiaVieja, evidencias_30_dias: i.dias30, esta_semana: i.semana, por_semana: i.semanas, ultimas: i.ultimas.slice(0, 5) })),
+        foco: { meta_de_bloque: f.meta, mejor_bloque_semana: f.mejorSemana, promedio_bloque: f.promedioBloque, promedio_estimulo: f.promedioEstimulo, dias: f.dias.filter((d) => d.minutos) },
+      }
+    },
+  },
+  {
+    nombre: 'anotar_evidencia', familia: 'accion',
+    descripcion: 'Suma a su libro de evidencia algo que hizo y vota una de sus identidades (lo que no se cuenta solo: «hoy le dije que no a…»). identidad: el id de ver_evidencia.',
+    parametros: S({ identidad: int('id de la identidad'), texto: str('Lo que hizo, concreto'), fecha: str('YYYY-MM-DD; vacío = hoy') }, ['identidad', 'texto']),
+    ejecutar: async (a, { db }) => { (await import('../evidencia.ts')).anotarEvidencia(db, a.identidad, a.texto, a.fecha ?? null); return { ok: true } },
+    resumen: (a) => `sumó evidencia: ${recorte(a.texto, 40)}`,
+  },
+  {
+    nombre: 'ver_bucles', familia: 'lectura',
+    descripcion: 'Lo que sigue volviendo: los bucles abiertos que más pesan (lo que quedó sin resolver en sus charlas y notas, side quests quietas), con cuántas veces volvió y desde cuándo. estado: abierto (por defecto), cerrado, agendado o soltado.',
+    parametros: S({ estado: str('abierto | cerrado | agendado | soltado'), limite: int('Cuántos (por defecto 7)') }),
+    ejecutar: async (a, { db }) => (await import('../bucles.ts')).listarBucles(db, { estado: a.estado ?? 'abierto', limite: a.limite ?? 7 }).map((b) => ({ id: b.id, texto: b.texto, veces: b.veces, desde: b.primera, ultima: b.ultima, dias: b.dias, estado: b.estado, de_donde: b.fuentes.slice(-3).map((f) => f.origen) })),
+  },
+  {
+    nombre: 'cerrar_bucle', familia: 'accion',
+    descripcion: 'Termina un bucle abierto de una de tres formas: «ya» (es corto: side quest para hoy), «agendar» (necesita fecha YYYY-MM-DD; va a su Google Calendar si está conectado) o «soltar» (decide no hacerlo; motivo opcional). Usalo solo cuando él lo decide.',
+    parametros: S({ id: int('id del bucle'), final: str('ya | agendar | soltar'), fecha: str('YYYY-MM-DD (para agendar)'), hora: str('HH:MM (opcional)'), motivo: str('Por qué lo suelta (opcional)') }, ['id', 'final']),
+    ejecutar: async (a, { db }) => {
+      const r = await (await import('../bucles.ts')).cerrarBucle(db, a.id, a.final, { fecha: a.fecha ?? null, hora: a.hora ?? null, motivo: a.motivo ?? null })
+      return { id: r.bucle.id, estado: r.bucle.estado, mision: r.misionId, google: r.google }
+    },
+    resumen: (a) => `cerró el bucle #${a.id} (${a.final})`,
+  },
+  {
+    nombre: 'ver_idiomas', familia: 'lectura',
+    descripcion: 'Los idiomas que está aprendiendo: nivel, por qué, días practicados este mes, minutos de la semana contra la meta, charlas, frases (tarjetas) y las que tocan hoy, y las últimas correcciones.',
+    parametros: S({}),
+    ejecutar: async (_a, { db }) => (await import('../idiomas.ts')).listarIdiomas(db).map((i) => ({
+      id: i.aprendizajeId, idioma: i.nombre, nivel: i.nivel, objetivo: i.objetivo, por_que: i.porQue, hora: i.hora, dias_mes: i.diasMes,
+      minutos_semana: i.minutosSemana, meta_semana: i.metaSemana, charlas: i.charlas, tarjetas: i.tarjetas,
+      ultimas_correcciones: i.ultimos.flatMap((t: any) => t.devolucion?.correcciones ?? []).slice(0, 6),
+    })),
+  },
+  {
+    nombre: 'crear_idioma', familia: 'accion',
+    descripcion: 'Arranca un idioma nuevo en la sección Idiomas (práctica diaria + tarjetas). Necesita su por qué en sus palabras: si no lo dijo, preguntáselo antes, no lo inventes.',
+    parametros: S({ codigo: str('Código ISO: en, fr, it, pt, de, ja…'), por_que: str('Para qué lo quiere, en sus palabras'), nivel: str('A0, A1, A2, B1, B2, C1 o C2 (opcional)'), objetivo: str('A dónde quiere llegar (opcional)'), hora: str('HH:MM de la práctica por Telegram (opcional)'), minutos_dia: int('Minutos por día (opcional)') }, ['codigo', 'por_que']),
+    ejecutar: async (a, { db }) => {
+      const i = (await import('../idiomas.ts')).crearIdioma(db, { codigo: a.codigo, porQue: a.por_que, nivel: a.nivel ?? null, objetivo: a.objetivo ?? null, hora: a.hora ?? null, minutosDia: a.minutos_dia ?? null })
+      return { id: i.aprendizajeId, idioma: i.nombre, nivel: i.nivel, hora: i.hora, aviso: 'Listo: se practica en Idiomas o con /idioma por Telegram.' }
+    },
+    resumen: (a) => `arrancó ${a.codigo} en Idiomas`,
+  },
+  {
+    nombre: 'ver_youtube', familia: 'lectura',
+    descripcion: 'Cómo va la cola de YouTube: cuántos videos se leyeron, cuántos esperan (al servicio o a su compu), cuáles no tienen subtítulos, y los últimos con su estado.',
+    parametros: S({}),
+    ejecutar: async (_a, { db }) => (await import('../youtube.ts')).estadoYoutube(db),
+  },
+  {
+    nombre: 'buscar_oportunidades', familia: 'accion',
+    descripcion: 'El radar sale a buscar oportunidades concretas (comunidades, eventos, convocatorias, becas, medios, contactos) para una primaria o para lo que él pida, y las deja en Radar.',
+    parametros: S({ primaria: int('id de la primaria (opcional)'), pedido: str('Qué buscar, en sus palabras') }),
+    ejecutar: async (a, { db }) => {
+      const r = await buscarOportunidades(db, { misionId: a.primaria ?? null, texto: a.pedido ?? null })
+      return { nuevas: r.nuevas.map((o) => ({ id: o.id, titulo: o.titulo, tipo: o.tipo, url: o.url, por_que: o.porQue })), aviso: r.aviso }
+    },
+    resumen: (_, r) => `el radar encontró ${r?.nuevas?.length ?? 0} oportunidades`,
+  },
+  {
+    nombre: 'ver_oportunidades', familia: 'lectura', descripcion: 'Las oportunidades del radar (nuevas, las que le interesan, las hechas).',
+    parametros: S({}),
+    ejecutar: (_, { db }) => listarOportunidades(db, { estados: ['nueva', 'me_interesa', 'hecha'], limite: 40 }).map((o) => ({ id: o.id, titulo: o.titulo, tipo: o.tipo, url: o.url, estado: o.estado, cierre: o.cierre ?? undefined, tiene_borrador: !!o.borrador })),
+  },
+  {
+    nombre: 'redactar_oportunidad', familia: 'accion', descripcion: 'Le redacta, en su voz, el mensaje, post o postulación para aprovechar una oportunidad del radar. Él lo revisa y lo manda.',
+    parametros: S({ id: int('id de la oportunidad'), pedido: str('Algo que quiera en el borrador') }, ['id']),
+    ejecutar: async (a, { db }) => ({ borrador: (await redactarOportunidad(db, a.id, a.pedido)).borrador }),
+    resumen: () => 'redactó un borrador',
+  },
+  {
+    nombre: 'crear_en_taller', familia: 'accion',
+    descripcion: `El Taller crea cosas: un juego (HTML jugable), una imagen (con aspecto, estilo y variantes), una voz (texto leído), una charla a dos voces sobre un tema de su archivo, un personaje (ficha + retrato + voz; puede salir de alguien de su mundo), un video corto (guion, imágenes, voz, montaje), o un visual para entender un concepto (diagrama: piezas y relaciones como un circuito; simulacion: algo que se mueve, como una proteína; movimiento: un ejercicio del cuerpo). Todo pasa por la cola del Taller, de a uno: decile que lo va a ver en Taller (o en su clase). Voces: ${Object.entries(VOCES).map(([k, v]) => `${k} (${v})`).join(', ')}.`,
+    parametros: S({
+      tipo: str('Qué crear', { enum: ['juego', 'imagen', 'voz', 'charla', 'personaje', 'video', 'visual'] }), pedido: str('Lo que pide, con todo el detalle que dio (para una charla: el tema; para un visual: qué tiene que mostrar)'), voz: str('Voz (para voz, video)'),
+      personaje: int('id de un personaje del Taller (para un video o un juego)'), entidad: int('id de una persona, proyecto o entidad de su mundo (para un personaje o un juego que salga de ahí)'),
+      aspecto: str('Imagen: 1:1, 16:9 o 9:16', { enum: ['1:1', '16:9', '9:16'] }), estilo: str('Imagen: estilo', { enum: Object.keys(ESTILOS) }), variantes: int('Imagen: cuántas (1 a 4)'),
+      formato: str('Video: 16:9, 9:16 (vertical, para reels) o 1:1', { enum: ['16:9', '9:16', '1:1'] }), escenas: int('Video: cuántas escenas (3 a 8)'),
+      clase: str('Visual: qué clase', { enum: Object.keys(CLASES_VISUAL) }), concepto: str('Visual: el concepto, corto («ley de Ohm», «plegado de una proteína», «sentadilla»)'),
+    }, ['tipo', 'pedido']),
+    ejecutar: (a, { db }) => {
+      if (a.tipo === 'visual') {
+        const r = pedirVisual(db, { clase: a.clase ?? 'diagrama', pedido: a.pedido, concepto: a.concepto ?? a.pedido.slice(0, 80), origen: 'chat', prioridad: 8 })
+        return r.degradado ? { error: `No lo puedo dibujar ahora: ${r.degradado}` } : { artefacto: r.artefactoId, yaExistia: r.desdeCache, donde: 'Taller' }
+      }
+      if (!['juego', 'imagen', 'voz', 'charla', 'personaje', 'video'].includes(a.tipo)) return { error: 'Tipo inválido' }
+      const t = encolarTaller(db, { tipo: 'crear', args: a, titulo: String(a.pedido).slice(0, 80), prioridad: 8, origen: 'chat' })
+      return { encolado: t.id, donde: 'Taller' }
+    },
+    resumen: (a) => `encoló ${a.tipo === 'imagen' ? 'una imagen' : a.tipo === 'voz' ? 'una voz' : a.tipo === 'charla' ? 'una charla' : `un ${a.tipo}`} en el Taller`,
+  },
+  {
+    nombre: 'iterar_en_taller', familia: 'accion', descripcion: 'Una versión nueva de algo del Taller con el cambio que pide («que el dragón sea azul», «que el juego tenga niveles»).',
+    parametros: S({ id: int('id del artefacto'), cambio: str('El cambio') }, ['id', 'cambio']),
+    ejecutar: (a, { db }) => {
+      const x = leerArtefacto(db, a.id)
+      if (!x) return { error: `No existe el artefacto ${a.id}` }
+      return { encolado: encolarTaller(db, { tipo: 'iterar', args: { id: x.id, cambio: a.cambio }, titulo: `${x.titulo} (mejora)`, prioridad: 8, origen: 'chat' }).id }
+    },
+    resumen: () => 'pidió una versión nueva en el Taller',
+  },
+  {
+    nombre: 'editar_en_estudio', familia: 'accion',
+    descripcion: 'En el Estudio (posproducción de un video), pide un cambio en palabras: «que parezca un stream de cine», «poné mi nombre abajo», «sacá el chat», «tono editorial para LinkedIn». El posproductor arma o cambia las capas (subtítulos, títulos, logo, QR, color, cartel, chat, alertas). Para transcribir o exportar, que lo haga desde la pantalla del Estudio.',
+    parametros: S({ id: int('id del proyecto del Estudio'), pedido: str('Lo que quiere, tal cual') }, ['id', 'pedido']),
+    ejecutar: async (a, { db }) => agenteDeCapas(db, a.id, a.pedido).then((r) => ({ mensaje: r.mensaje, cambios: r.hechas, donde: 'Taller → Estudio' })),
+    resumen: (_, r) => `cambió ${r?.cambios ?? 0} capas en el Estudio`,
+  },
+  {
+    nombre: 'ver_taller', familia: 'lectura', descripcion: 'Lo que hay en el Taller (juegos, imágenes, voces, personajes, videos) y en qué estado.',
+    parametros: S({}),
+    ejecutar: (_, { db }) => listarArtefactos(db, { limite: 30 }).map((x) => ({ id: x.id, tipo: x.tipo, titulo: x.titulo, version: x.version, estado: x.estado, progreso: x.progreso ?? undefined })),
+  },
+  {
+    nombre: 'ver_cuentas', familia: 'lectura', descripcion: 'Sus cuentas (red, usuario, modo: lectura, redacta o libre) y las publicaciones en cola o publicadas.',
+    parametros: S({}),
+    ejecutar: (_, { db }) => ({ cuentas: listarCuentas(db).map((c) => ({ id: c.id, red: c.red, usuario: c.usuario, modo: c.modo, conector: c.conector })), cola: listarPublicaciones(db, { estados: ['borrador', 'aprobada'], limite: 20 }).map((p) => ({ id: p.id, cuenta: p.cuentaId, estado: p.estado, texto: recorte(p.texto, 200) })) }),
+  },
+  {
+    nombre: 'redactar_publicaciones', familia: 'accion', descripcion: 'Redacta publicaciones en su voz para una de sus cuentas. En modo «redacta» quedan como borrador para su ok; en «libre» se programan solas. Nunca en cuentas de lectura.',
+    parametros: S({ cuenta: int('id de la cuenta'), n: int('Cuántas (1-5)'), tema: str('Sobre qué, si lo dijo') }, ['cuenta']),
+    ejecutar: async (a, { db }) => (await redactarPublicaciones(db, a.cuenta, { n: Math.min(a.n ?? 3, 5), tema: a.tema })).map((p) => ({ id: p.id, estado: p.estado, texto: p.texto })),
+    resumen: (_, r) => `redactó ${Array.isArray(r) ? r.length : 0} publicaciones`,
+  },
+  {
+    nombre: 'ver_respuestas', familia: 'lectura', descripcion: 'Lo que ya le preguntaste al jugador y lo que contestó (o salteó).',
+    parametros: S({}),
+    ejecutar: (_, { db }) => listarPreguntas(db, { limite: 40 }).map((p) => ({ pregunta: p.texto, estado: p.estado, respuesta: p.respuesta ?? undefined })),
+  },
+  {
+    nombre: 'pausar_ingesta', familia: 'accion',
+    descripcion: 'Pone en espera la ingesta masiva del bus (destilar piezas con agentes): deja de repartirse y de gastar tokens. Las piezas siguen en el corpus y se buscan igual.',
+    parametros: S({}),
+    ejecutar: (_, { db }) => ({ en_espera: pausarIngesta(db) }),
+    resumen: (_, r) => `puso en espera ${r?.en_espera ?? 0} encargos de ingesta`,
+  },
+  {
+    nombre: 'reanudar_ingesta', familia: 'accion',
+    descripcion: 'Devuelve al bus encargos de ingesta en espera: primero lo de su propia voz y lo más pesado. Con un límite chico (20–50) para no gastar de golpe.',
+    parametros: S({ limite: int('Cuántos (por defecto 20)'), solo_propias: bool('Solo piezas de su propia voz') }),
+    ejecutar: (a, { db }) => ({ reanudados: reanudarIngesta(db, { limite: Math.min(a.limite ?? 20, 500), soloPropias: a.solo_propias }), quedan_en_espera: enEspera(db) }),
+    resumen: (_, r) => `devolvió ${r?.reanudados ?? 0} encargos de ingesta al bus`,
+  },
+
+  // Destructivas
+  {
+    nombre: 'fijar_principal', familia: 'destructiva',
+    descripcion: 'Fija la misión principal de un personaje (reemplaza la vigente). La del jugador solo con su confirmación explícita; la de un agente no cambia nunca. Para aceptar una candidata sugerida, pasá su id.',
+    parametros: S({ personaje: str('Por defecto el jugador'), titulo: str('La misión'), detalle: str('Detalle'), id: int('id de una principal sugerida para aceptarla'), confirmado: bool('true solo si el operador confirmó') }),
+    ejecutar: (a, { db }) => {
+      const k = resolverPersonaje(db, a.personaje)
+      if (k === 'jugador') {
+        const c = exigirConfirmacion(a, 'cambia la misión principal del jugador')
+        if (c) return c
+      }
+      const m = a.id ? actualizarMision(db, a.id, { estado: 'activa' }, { por: 'operador' }) : fijarPrincipal(db, k, { titulo: a.titulo, detalle: a.detalle }, { por: k === 'jugador' ? 'operador' : 'mastropiero' })
+      return misionCorta(m)
+    },
+    resumen: (a, r) => (r?.requiere_confirmacion ? 'pidió confirmación para fijar la misión principal' : `fijó la misión principal: ${recorte(r?.titulo ?? a.titulo ?? '', 50)}`),
+  },
+  {
+    nombre: 'retirar_pieza', familia: 'destructiva',
+    descripcion: 'Retira una pieza del corpus que está mal (mal generada, duplicada, o que contradice algo que él corrigió): deja de usarse y de aparecer en las búsquedas, pero no se borra (queda el rastro de quién, cuándo y por qué). Requiere su confirmación. Si se puede arreglar, mejor corregir_pieza.',
+    parametros: S({ id: int('id de la pieza'), motivo: str('Por qué se retira'), confirmado: bool('true solo si él confirmó') }, ['id', 'motivo']),
+    ejecutar: (a, { db }) => exigirConfirmacion(a, `retira la pieza #${a.id} del corpus`) ?? (() => { const p = retirarPieza(db, a.id, a.motivo, 'operador'); return { retirada: p.id, titulo: p.titulo } })(),
+    resumen: (a, r) => (r?.requiere_confirmacion ? `pidió confirmación para retirar #${a.id}` : `retiró «${r?.titulo ?? a.id}» del corpus`),
+  },
+  {
+    nombre: 'corregir_pieza', familia: 'accion',
+    descripcion: 'Reemplaza el texto de una pieza del corpus por una versión corregida (por ejemplo, una historia que contradice lo que él corrigió). Se queda con su id, sus quántomos y sus entidades; la versión anterior queda guardada. Pasá el texto COMPLETO nuevo, no solo el cambio.',
+    parametros: S({ id: int('id de la pieza'), contenido: str('El texto completo corregido'), motivo: str('Qué se corrigió') }, ['id', 'contenido', 'motivo']),
+    ejecutar: (a, { db }) => { const p = corregirPieza(db, a.id, a.contenido, a.motivo, 'operador'); return { corregida: p.id, titulo: p.titulo } },
+    resumen: (_, r) => `corrigió «${r?.titulo ?? ''}»`,
+  },
+  {
+    nombre: 'olvidar', familia: 'destructiva', descripcion: 'Archiva un recuerdo del operador (deja de usarse). Requiere confirmación.',
+    parametros: S({ id: int('id del recuerdo'), confirmado: bool('true solo si el operador confirmó') }, ['id']),
+    ejecutar: (a, { db }) => exigirConfirmacion(a, `archiva el recuerdo #${a.id}`) ?? (archivar(db, a.id), { archivado: a.id }),
+    resumen: (a, r) => (r?.requiere_confirmacion ? 'pidió confirmación para olvidar algo' : `olvidó el recuerdo #${a.id}`),
+  },
+  {
+    nombre: 'cambiar_estado_agente', familia: 'destructiva',
+    descripcion: 'Manda un agente activo a la banca o devuelve uno de la banca al juego. Requiere confirmación del operador.',
+    parametros: S({ id: str('id'), estado: str('activo | banca', { enum: ['activo', 'banca'] }), confirmado: bool('true solo si el operador confirmó') }, ['id', 'estado']),
+    ejecutar: (a, { db }) => exigirConfirmacion(a, `cambia a ${a.id} a ${a.estado}`) ?? (cambiarEstado(db, a.id, a.estado), agenteCorto(db, leer(db, a.id)!)),
+    resumen: (a, r) => (r?.requiere_confirmacion ? `pidió confirmación para ${a.id} → ${a.estado}` : `pasó ${a.id} a ${a.estado}`),
+  },
+  {
+    nombre: 'retirar_agente', familia: 'destructiva',
+    descripcion: 'Retira un agente para siempre (va al cementerio; su designación y nombre no vuelven). Requiere confirmación.',
+    parametros: S({ id: str('id'), causa: str('Por qué'), confirmado: bool('true solo si el operador confirmó') }, ['id']),
+    ejecutar: (a, { db }) => {
+      const c = exigirConfirmacion(a, `retira a ${a.id} para siempre`)
+      if (c) return c
+      if (!leer(db, a.id)) return { error: `No existe ${a.id}` }
+      retirar(db, a.id, a.causa || 'retirado por el operador')
+      return { retirado: a.id }
+    },
+    resumen: (a, r) => (r?.requiere_confirmacion ? `pidió confirmación para retirar ${a.id}` : `retiró a ${a.id}`),
+  },
+  {
+    nombre: 'deshacer_carga', familia: 'destructiva',
+    descripcion: 'Saca del corpus todo lo que entró con una carga (piezas, quántomos, entidades). Requiere confirmación.',
+    parametros: S({ id: int('id de la carga'), confirmado: bool('true solo si el operador confirmó') }, ['id']),
+    ejecutar: (a, { db }) => exigirConfirmacion(a, `borra del corpus todo lo de la carga #${a.id}`) ?? deshacer(db, a.id),
+    resumen: (a, r) => (r?.requiere_confirmacion ? `pidió confirmación para deshacer la carga #${a.id}` : `deshizo la carga #${a.id}`),
+  },
+]
+
+/**
+ * Lo que viaja en cada vuelta: lo de todos los días. El resto, por grupos, cuando Mastropiero lo pide
+ * (pedir_herramientas) o cuando el mensaje ya lo anuncia. Así cada respuesta no carga las 110 herramientas.
+ */
+export const NUCLEO = [
+  'abrir_ficha_idea', 'pedir_herramientas', 'que_puede_deprocast', 'ver_dia', 'ver_agenda', 'ver_linea', 'fijar_horario', 'ver_uso', 'buscar_corpus', 'leer_pieza', 'leer_memoria', 'recordar',
+  'corregir_memoria', 'listar_entidades', 'ver_entidad', 'ver_misiones', 'crear_mision', 'actualizar_mision', 'anotar_side_quest', 'ver_run', 'preparar_run',
+  'marcar_mision', 'registrar_salud', 'registrar_movimiento', 'proponer_mejora', 'deshacer_ultima_accion', 'ver_para_validar', 'validar', 'arrancar_bloque', 'terminar_bloque',
+]
+export const GRUPOS: Record<string, string[]> = {
+  liga: ['crear_mision_agente', 'ver_misiones_agentes', 'instruir_agente', 'marcar_pista', 'contexto_pista', 'ver_proyecto', 'armar_sandbox', 'estado_general', 'listar_agentes', 'ver_agente', 'listar_caidos', 'ver_bus', 'ver_encargo', 'ver_cronica', 'ver_economia', 'leer_lineamientos', 'listar_propuestas', 'resolver_propuestas', 'forjar_agente', 'proponer_nombres', 'bautizar_agente', 'crear_proyecto', 'publicar_encargo', 'correr_ticks', 'hablar_con_agente', 'cambiar_estado_agente', 'retirar_agente', 'pausar_ingesta', 'reanudar_ingesta', 'forjar_mejora'],
+  corpus: ['al_diario', 'ver_diario', 'retirar_pieza', 'corregir_pieza', 'procesar_anotaciones', 'no_son_lo_mismo', 'listar_fuentes', 'listar_quantomos', 'listar_cargas', 'ver_duplicados', 'ingerir', 'crear_fuente', 'crear_quantomo', 'sellar_quantomo', 'pedir_mejora_quantomo', 'resolver_propuesta_quantomo', 'editar_entidad', 'fusionar_entidades', 'deshacer_carga', 'olvidar'],
+  misiones: ['ver_criterios', 'fijar_criterio', 'ver_reportes', 'ver_informe', 'sugerir_misiones', 'proponer_primarias', 'asignar_mision', 'rehacer_run', 'arrancar_run', 'cerrar_run', 'reporte_semanal', 'procesar_jugador', 'fijar_principal', 'sumar_ayudante', 'quitar_ayudante', 'pedir_aportes', 'ver_aportes', 'ver_personaje', 'escribir_historia', 'inventario_agregar', 'inventario_editar'],
+  vida: ['ficha_empresa', 'responder_pregunta', 'votar_criba', 'buscar_contacto', 'ver_calendario', 'crear_evento_calendario', 'editar_evento_calendario', 'borrar_evento_calendario', 'agendar_en_calendario', 'ver_relaciones', 'editar_persona', 'nueva_persona', 'ver_persona', 'editar_yo', 'ver_personas', 'ver_finanzas', 'fijar_meta_mes', 'ver_salud', 'corregir_registro_salud', 'borrar_registro_salud', 'fijar_metas_salud', 'crear_aprendizaje', 'sugerir_aprendizajes', 'buscar_fuentes_dominio', 'sumar_material_dominio', 'fijar_meta_dominio', 'entregar_proyecto', 'ver_revision', 'ver_huecos', 'preparar_sesion_tutor', 'registrar_practica', 'ver_aprendizajes', 'ver_idiomas', 'crear_idioma', 'ver_bucles', 'cerrar_bucle', 'ver_evidencia', 'anotar_evidencia', 'ver_suenos', 'anotar_sueno', 'ver_encargos', 'crear_encargo', 'puntuar_area', 'guia_de_entrevista', 'armar_asis', 'armar_tobe', 'hoja_de_valor', 'ver_modelos', 'que_haria', 'sumar_modelo', 'ver_bitacora', 'ver_gemelo', 'ver_brujula', 'preguntarle_despues', 'ver_respuestas', 'armar_criba', 'ver_cribas'],
+  programados: ['programar_encargo', 'ver_programados', 'cambiar_programado', 'borrar_programado'],
+  correo: ['ver_mails', 'buscar_mails', 'leer_mail', 'borrador_mail', 'marcar_correo_atendido', 'buscar_contacto'],
+  drive: ['buscar_en_drive', 'leer_de_drive', 'guardar_en_drive', 'leer_hoja', 'escribir_hoja', 'agregar_filas', 'crear_hoja'],
+  web: ['ver_censo_canal', 'aprobar_censo_canal', 'seguir_en_feed', 'ver_feed', 'buscar_web', 'buscar_en', 'explorar', 'usar_alexandria', 'leer_pagina', 'guardar_link', 'importar_youtube', 'ver_youtube', 'buscar_oportunidades', 'ver_oportunidades', 'redactar_oportunidad'],
+  grafo: ['ver_grafo', 'conectar_conceptos', 'preguntar_al_corpus'],
+  mapamundi: ['ver_mapamundi', 'disputar'],
+  observatorio: ['seguir_tema', 'ver_observatorio', 'crear_campana', 'armar_campana'],
+  crear: ['armar_pdf', 'difundir_idea', 'ver_cuadernos', 'crear_cuaderno', 'preguntar_cuaderno', 'ver_libreria', 'agregar_obra', 'recomendar_lectura', 'proponer_puentes', 'crear_en_taller', 'iterar_en_taller', 'editar_en_estudio', 'ver_taller', 'ver_cuentas', 'redactar_publicaciones', 'ver_directo'],
+}
+
+/** Los grupos que el mensaje ya anuncia (para no gastar una vuelta pidiéndolos). */
+export function gruposDelMensaje(mensaje: string): string[] {
+  const t = mensaje.toLowerCase()
+  const g: string[] = []
+  if (/agente|liga|forj|encargo|tick|gerente|fragua|propuesta|proyecto|sandbox|misi[oó]n|pista|me respondi|reuni[oó]n con/.test(t)) g.push('liga')
+  if (/fuente|carga|quántomo|quantomo|entidad|duplicad|ingeri|corpus|takeout|anotacion|retir[aá]|pieza|historia de|mal generad|est[aá] mal|correg[ií] (la|esa|esta) (pieza|historia)|\[confirmado\]|\[inferido\]|prensa|peri[oó]dico|noticias? de|el diario de hoy/.test(t)) g.push('corpus')
+  if (/primaria|reporte|informe|ayudante|principal|north star|inventario|personaje|run |criterio|la urgente|el ambicioso|la medidora|el entusiasta|la curiosa|el deudor/.test(t)) g.push('misiones')
+  if (/plata|gast|ingres|€|salud|comí|comi |dorm|peso|entren|aprend|practi|idioma|bucle|pendiente|sigue volviendo|identidad|evidencia|historia vieja|foco|distra|so[ñn][eé]|sueño|cliente|encargo|discovery|as-is|to-be|kpi|transformaci|sue[ñn]os|modelo|qu[eé] har[ií]a|creencia|ingl[eé]s|franc[eé]s|italiano|portugu[eé]s|alem[aá]n|japon[eé]s|tarjeta|bitácora|gemelo|brújula|brujula|persona|amig|famil|calendario|agenda|reuni[oó]n|turno|cita|agend|criba|empresa|compa[ñn][ií]a|cif\b|raz[oó]n social/.test(t)) g.push('vida')
+  if (/\bcada (lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo|d[ií]a|ma[ñn]ana|noche|semana|mes|\d+ horas|hora)|todos los (d[ií]as|lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bados|domingos)|todas las (ma[ñn]anas|noches)|program[aá]|encargo programado|de lunes a viernes/.test(t)) g.push('programados')
+  if (/\bmails?\b|correo|gmail|bandeja|inbox|borrador|me escribi[oó]|contest(ar|[aá]le) a/.test(t)) g.push('correo')
+  if (/drive|planilla|sheets?\b|hoja de c[aá]lculo|spreadsheet|excel|docs\.google/.test(t)) g.push('drive')
+  if (/https?:\/\/|internet|busc[aá] en la web|oportunidad|radar|link|youtube|canal|reddit|subreddit|github|repo\b|twitter|tweet|tuit|linkedin|instagram|facebook/.test(t)) g.push('web')
+  if (/cuaderno|librer|libro|taller|video|juego|publicaci|post|cuenta|directo|mis redes|difund|\bpdf\b|informe|documento/.test(t)) g.push('crear')
+  if (/mapamundi|hex[aá]gono|disputa|grande de la historia|\bzama\b|sagunto/.test(t)) g.push('mapamundi')
+  if (/grafo|mis temas|de qu[eé] hablo|qu[eé] conecta|me repito|mis zonas|zonas de mi|bisagra|hueco/.test(t)) g.push('grafo')
+  if (/observatorio|qu[eé] se dice|narrativa|hashtag|tendencia|segu[ií] (el|al|a la) tema|segu[ií]me|campa[ñn]a/.test(t)) g.push('observatorio')
+  return g
+}
+
+/** Las herramientas que viajan con el modelo: el núcleo y los grupos activos. */
+export function activas(hs: Herramienta[], grupos: Set<string>): Herramienta[] {
+  const extra = new Set([...grupos].flatMap((g) => GRUPOS[g] ?? []))
+  return hs.filter((h) => NUCLEO.includes(h.nombre) || extra.has(h.nombre))
+}
+
+/** Lo que puede usar un agente de la liga cuando conversa: leer, nunca actuar. */
+export const PARA_AGENTES = ['buscar_corpus', 'leer_pieza', 'listar_quantomos', 'listar_entidades', 'ver_entidad']
+
+export function herramientasPara(con: 'mastropiero' | 'agente'): Herramienta[] {
+  return con === 'mastropiero' ? HERRAMIENTAS : HERRAMIENTAS.filter((h) => PARA_AGENTES.includes(h.nombre))
+}
+
+/** El formato que entiende el modelo (tools de OpenAI). */
+export function esquemas(hs: Herramienta[]) {
+  return hs.map((h) => ({ type: 'function', function: { name: h.nombre, description: h.descripcion, parameters: h.parametros } }))
+}
+
+export async function ejecutarHerramienta(hs: Herramienta[], nombre: string, argumentos: string, ctx: Ctx): Promise<{ resultado: unknown; resumen: string; ok: boolean; inversa?: Inversa | null }> {
+  const h = hs.find((x) => x.nombre === nombre)
+  if (!h) return { resultado: { error: `No existe la herramienta ${nombre}` }, resumen: `pidió ${nombre} (no existe)`, ok: false }
+  let a: any
+  try {
+    a = argumentos?.trim() ? JSON.parse(argumentos) : {}
+  } catch {
+    return { resultado: { error: 'Argumentos que no son JSON válido' }, resumen: `${nombre}: argumentos inválidos`, ok: false }
+  }
+  // Un fallo (Fragua #191): se registra estructurado y viaja en un bloque «fallo» aparte, con su código y su acción.
+  const conFallo = async (resultado: Record<string, unknown>, mensaje: string) => {
+    const { registrarFallo, bloqueFallo } = await import('../fallos.ts')
+    const donde = typeof a?.url === 'string' ? a.url : typeof a?.id !== 'undefined' ? `${nombre}:${a.id}` : null
+    const f = registrarFallo(ctx.db, { origen: `herramienta:${nombre}`, mensaje, donde, entrada: recorte(argumentos ?? '', 600), salida: typeof resultado.salida === 'string' ? resultado.salida : null })
+    return { ...resultado, fallo: bloqueFallo(f) }
+  }
+  try {
+    const pendiente = solicitar(ctx.db, ctx.conversacionId, h, a)
+    if (pendiente) return { resultado: pendiente, resumen: h.nombre + " · pendiente de aprobación", ok: true }
+    const { resultado, inversa } = separarInversa(await h.ejecutar(a, ctx))
+    const fallo = !!(resultado && typeof resultado === 'object' && 'error' in (resultado as object))
+    if (fallo) {
+      const r = resultado as Record<string, unknown>
+      return { resultado: await conFallo(r, String(r.error)), resumen: h.resumen?.(a, resultado) ?? nombre.replace(/_/g, ' '), ok: false, inversa }
+    }
+    return { resultado, resumen: h.resumen?.(a, resultado) ?? nombre.replace(/_/g, ' '), ok: true, inversa }
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    return { resultado: await conFallo({ error: msg }, msg), resumen: `${nombre} falló: ${recorte(msg, 80)}`, ok: false }
+  }
+}

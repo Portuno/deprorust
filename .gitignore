@@ -1,0 +1,14 @@
+nucleo/target/
+engine/node_modules/
+engine/node.exe
+engine/media/*.exe
+
+deprocast-estado-*.json
+*.sqlite3
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
+
+.env
+.env.*
+integraciones.env
