@@ -117,6 +117,7 @@ pub fn modelos_de(valor: Option<&str>) -> Vec<String> {
 fn pedir(base: &str, clave: &str, modelo: &str, mensajes: &[Value], herramientas: &Value, max_tokens: u32) -> Result<Value> {
     let respuesta = post_chat(base, clave, modelo, mensajes, herramientas, max_tokens, false)?;
     let json: Value = respuesta.into_json().map_err(|e| Error(format!("siguiente: respuesta ilegible ({e})")))?;
+    anotar_en_panteon(&json, modelo);
     json.pointer("/choices/0/message").cloned().ok_or_else(|| Error("siguiente: la respuesta no trajo mensaje".into()))
 }
 
@@ -315,4 +316,76 @@ Si pregunta la hora o el clima, usá tiempo o clima. Sin lugar, es donde lo perc
 Chiwt es el editor creativo y distributivo: chiwt_listar, chiwt_crear, chiwt_prompt, chiwt_livestream. Si el servidor no está, decilo. \
 Ahora: {hora}.\n\nArchivo relacionado:\n{archivo}"
     )
+}
+
+/// Panteón (el monitor de los MCP y del consumo) lleva la cuenta de los créditos de NaN.
+/// Cada respuesta le manda su uso en segundo plano: si Panteón no está corriendo, no pasa nada
+/// y la respuesta no espera. `PANTEON_URL` lo apunta a otro lado; `PANTEON_URL=no` lo apaga.
+fn anotar_en_panteon(respuesta: &Value, modelo: &str) {
+    let destino = crate::claves::leer("PANTEON_URL").unwrap_or_else(|| "http://127.0.0.1:7878".into());
+    if destino == "no" {
+        return;
+    }
+    let Some(registro) = registro_de_uso(respuesta, modelo) else {
+        return;
+    };
+    let url = format!("{}/api/usage", destino.trim_end_matches('/'));
+    std::thread::spawn(move || {
+        let _ = ureq::post(&url).timeout(Duration::from_secs(3)).send_json(registro);
+    });
+}
+
+/// El consumo de una respuesta de NaN, sin texto ni clave: modelo y tokens. Los créditos los
+/// calcula Panteón con su tabla de precios.
+fn registro_de_uso(respuesta: &Value, modelo: &str) -> Option<Value> {
+    let uso = respuesta.get("usage")?;
+    let entero = |ruta: &str| uso.pointer(ruta).and_then(Value::as_i64);
+    let entrada = entero("/prompt_tokens").unwrap_or(0);
+    let cache = entero("/prompt_tokens_details/cached_tokens")
+        .or_else(|| entero("/prompt_cache_hit_tokens"))
+        .unwrap_or(0)
+        .clamp(0, entrada.max(0));
+    Some(json!({
+        "provider": "nan",
+        "model": respuesta.get("model").and_then(Value::as_str).unwrap_or(modelo),
+        "project": "deprorust",
+        "input_tokens": entrada - cache,
+        "cache_read_tokens": cache,
+        "output_tokens": entero("/completion_tokens").unwrap_or(0),
+        "id": respuesta.get("id").and_then(Value::as_str),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn el_registro_de_uso_separa_la_cache_y_no_lleva_texto() {
+        let respuesta = json!({
+            "id": "chatcmpl-1",
+            "model": "deepseek-v4-flash",
+            "choices": [{ "message": { "role": "assistant", "content": "algo privado" } }],
+            "usage": { "prompt_tokens": 1000, "completion_tokens": 50, "prompt_tokens_details": { "cached_tokens": 800 } }
+        });
+        let r = registro_de_uso(&respuesta, "otro").unwrap();
+        assert_eq!(r["provider"], "nan");
+        assert_eq!(r["model"], "deepseek-v4-flash");
+        assert_eq!(r["project"], "deprorust");
+        assert_eq!(r["input_tokens"], 200);
+        assert_eq!(r["cache_read_tokens"], 800);
+        assert_eq!(r["output_tokens"], 50);
+        assert_eq!(r["id"], "chatcmpl-1");
+        assert!(!r.to_string().contains("algo privado"));
+    }
+
+    #[test]
+    fn sin_usage_no_hay_registro_y_la_cache_no_pasa_la_entrada() {
+        assert!(registro_de_uso(&json!({ "choices": [] }), "m").is_none());
+        let r = registro_de_uso(&json!({ "usage": { "prompt_tokens": 10, "prompt_cache_hit_tokens": 99 } }), "mimo-v2.6-flash").unwrap();
+        assert_eq!(r["model"], "mimo-v2.6-flash");
+        assert_eq!(r["cache_read_tokens"], 10);
+        assert_eq!(r["input_tokens"], 0);
+        assert!(r["id"].is_null());
+    }
 }

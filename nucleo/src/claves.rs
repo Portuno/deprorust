@@ -31,6 +31,7 @@ const CONFIG: &[&str] = &[
     "FIRECRAWL_LECTURAS",
     "CHIWT_BASE",
     "CHWIT_BASE",
+    "PANTEON_URL",
 ];
 
 pub fn aceptada(nombre: &str) -> bool {
