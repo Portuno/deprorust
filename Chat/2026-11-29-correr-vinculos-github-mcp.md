@@ -6,6 +6,12 @@
 
 ## Log
 
+### 2026-11-29 23:54
+
+**Pedido.** Título sin DEBUG; todos los botones del menú vivos; menú ultra fluido (sin OS.execute bloqueante en el click).
+**Hecho.** Título fijado a «Deprocast»; clicks abren al toque (crecer/cargas en hilo + cache de lecturas; `abrir` una sola vez; prefer release); 39 destinos del menú OK contra el núcleo; UI verificada: Hablar, Calendario, Chiwt.
+**Cambios.** `cara/main.gd`, `Chat/2026-11-29-correr-vinculos-github-mcp.md`
+
 ### 2026-11-29 23:50
 
 **Pedido.** Explicar mapa de pendientes; vínculos los deja él; construir ya (NaN en ~2 días; Chiwt creativo).

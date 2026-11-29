@@ -125,6 +125,15 @@ var _micro: Label
 var _grabando := false
 var _grab_pid := -1
 const _WAV := "/tmp/deprocast-micro.wav"
+var _nucleo_bin := ""
+var _nucleo_cache := {}
+var _nucleo_mutex := Mutex.new()
+var _pedido_gen := {}
+var _carga_hilos: Array = []
+var _espacio_abierto := false
+var _mesa_cargada := false
+const _CACHE_MS := 3000
+const _TITULO_VENTANA := "Deprocast"
 
 const DOMINIOS := ["Captura", "Criba", "Biblioteca", "Memoria", "Territorio", "Finanzas", "Derecho", "Vitalidad"]
 const ORGANOS := {
@@ -184,10 +193,12 @@ const _SIGLA := {
 }
 
 func _ready() -> void:
+	_fijar_titulo()
 	_armar()
 	_cerrar_cajon()
 	_abrir()
 	get_window().files_dropped.connect(_soltar_en_menu)
+	call_deferred("_fijar_titulo")
 	var frase := OS.get_environment("DEPROCAST_FRASE")
 	if frase != "":
 		_decir(frase)
@@ -197,6 +208,13 @@ func _ready() -> void:
 			salida.store_string(JSON.stringify(_nucleo(["historial"])))
 			salida.close()
 		get_tree().quit()
+
+func _fijar_titulo() -> void:
+	var ventana := get_window()
+	if ventana:
+		ventana.title = _TITULO_VENTANA
+	# Godot 4.7: window_set_title(title, window_id=0)
+	DisplayServer.window_set_title(_TITULO_VENTANA, DisplayServer.MAIN_WINDOW_ID)
 
 func _armar() -> void:
 	var fondo := ColorRect.new()
@@ -623,9 +641,25 @@ func _armar() -> void:
 	fila_bandeja.add_child(aceptar)
 
 func _cargar_vida() -> void:
-	var entidades := _nucleo(["entidades"])
-	var recuerdos := _nucleo(["memoria"])
-	var misiones := _nucleo(["misiones"])
+	_vida_lista.clear()
+	_vida_lista.append_text("[color=#9a9ca4]…[/color]")
+	var gen := _siguiente_pedido("vida")
+	var hilo := Thread.new()
+	_carga_hilos.append(hilo)
+	hilo.start(_vida_en_fondo.bind(gen, hilo))
+
+func _vida_en_fondo(gen: int, hilo: Thread) -> void:
+	var entidades := _nucleo(PackedStringArray(["entidades"]))
+	var recuerdos := _nucleo(PackedStringArray(["memoria"]))
+	var misiones := _nucleo(PackedStringArray(["misiones"]))
+	call_deferred("_vida_lista_ready", gen, entidades, recuerdos, misiones, hilo)
+
+func _vida_lista_ready(gen: int, entidades: Dictionary, recuerdos: Dictionary, misiones: Dictionary, hilo: Thread) -> void:
+	if hilo != null and hilo.is_started():
+		hilo.wait_to_finish()
+	_carga_hilos.erase(hilo)
+	if not _pedido_vigente("vida", gen) or _modal_abierto != "vida":
+		return
 	_vida_lista.clear()
 	_vida_lista.append_text("[color=#c4a062][b]Entidades[/b][/color] [color=#9a9ca4]últimas[/color]\n")
 	for e in entidades.get("entidades", []):
@@ -682,8 +716,24 @@ func _fijar_mision() -> void:
 	_cargar_vida()
 
 func _cargar_liga() -> void:
-	var fichas := _nucleo(["roster"])
-	var tareas := _nucleo(["tareas"])
+	_liga_lista.clear()
+	_liga_lista.append_text("[color=#9a9ca4]…[/color]")
+	var gen := _siguiente_pedido("liga")
+	var hilo := Thread.new()
+	_carga_hilos.append(hilo)
+	hilo.start(_liga_en_fondo.bind(gen, hilo))
+
+func _liga_en_fondo(gen: int, hilo: Thread) -> void:
+	var fichas := _nucleo(PackedStringArray(["roster"]))
+	var tareas := _nucleo(PackedStringArray(["tareas"]))
+	call_deferred("_liga_lista_ready", gen, fichas, tareas, hilo)
+
+func _liga_lista_ready(gen: int, fichas: Dictionary, tareas: Dictionary, hilo: Thread) -> void:
+	if hilo != null and hilo.is_started():
+		hilo.wait_to_finish()
+	_carga_hilos.erase(hilo)
+	if not _pedido_vigente("liga", gen) or _modal_abierto != "liga":
+		return
 	_liga_lista.clear()
 	_liga_lista.append_text("[color=#c4a062][b]Roster[/b][/color]\n")
 	for f in fichas.get("fichas", []):
@@ -748,7 +798,26 @@ func _texto_largo(padre: Node) -> RichTextLabel:
 	return label
 
 func _cargar_mcp() -> void:
-	var ficha := _nucleo(["mcp-ficha"])
+	_mcp_crea.text = "…"
+	_mcp_ensenar.text = "…"
+	_mcp_agentes.text = "…"
+	_mcp_ajenos.text = "…"
+	var gen := _siguiente_pedido("mcp")
+	var hilo := Thread.new()
+	_carga_hilos.append(hilo)
+	hilo.start(_mcp_en_fondo.bind(gen, hilo))
+
+func _mcp_en_fondo(gen: int, hilo: Thread) -> void:
+	var ficha := _nucleo(PackedStringArray(["mcp-ficha"]))
+	var lista := _nucleo(PackedStringArray(["mcp-ajenos"]))
+	call_deferred("_mcp_listo", gen, ficha, lista, hilo)
+
+func _mcp_listo(gen: int, ficha: Dictionary, lista: Dictionary, hilo: Thread) -> void:
+	if hilo != null and hilo.is_started():
+		hilo.wait_to_finish()
+	_carga_hilos.erase(hilo)
+	if not _pedido_vigente("mcp", gen) or _modal_abierto != "mcp":
+		return
 	if not bool(ficha.get("ok", false)):
 		_aviso(str(ficha.get("error", "No pude leer la ficha MCP.")), true)
 		return
@@ -760,10 +829,17 @@ func _cargar_mcp() -> void:
 	_mcp_crea.text = crea
 	_mcp_ensenar.text = str(ficha.get("ensenar", ""))
 	_mcp_agentes.text = str(ficha.get("agentes", ""))
-	_cargar_ajenos()
+	_pintar_ajenos(lista)
 
 func _cargar_ajenos() -> void:
-	var lista := _nucleo(["mcp-ajenos"])
+	_pedir_nucleo(PackedStringArray(["mcp-ajenos"]), "_ajenos_listos", {})
+
+func _ajenos_listos(lista: Dictionary, _meta: Dictionary) -> void:
+	if _modal_abierto != "mcp":
+		return
+	_pintar_ajenos(lista)
+
+func _pintar_ajenos(lista: Dictionary) -> void:
 	if not bool(lista.get("ok", false)):
 		_mcp_ajenos.text = str(lista.get("error", "No pude listar los MCP ajenos."))
 		return
@@ -894,7 +970,13 @@ func _armar_aire() -> VBoxContainer:
 	return panel
 
 func _cargar_aire() -> void:
-	var respuesta := _nucleo(["espacio", "ver", "--espacio", "aire"])
+	_aire_lista.clear()
+	_aire_lista.append_text("[color=#9a9ca4]…[/color]")
+	_pedir_nucleo(PackedStringArray(["espacio", "ver", "--espacio", "aire"]), "_aire_listo", {"destino": "aire"}, "aire")
+
+func _aire_listo(respuesta: Dictionary, _meta: Dictionary) -> void:
+	if _modal_abierto != "aire":
+		return
 	_aire_lista.clear()
 	if not bool(respuesta.get("ok", false)):
 		_aire_lista.append_text(str(respuesta.get("error", "No pude abrir el aire.")))
@@ -1079,7 +1161,18 @@ func _soltar_hilos_mapa() -> void:
 	_mapa_hilos.clear()
 
 func _cargar_organo() -> void:
-	var respuesta := _nucleo(["espacio", "ver", "--espacio", _organo])
+	_organos_lista.clear()
+	_organos_lista.append_text("[color=#9a9ca4]…[/color]")
+	_pedir_nucleo(
+		PackedStringArray(["espacio", "ver", "--espacio", _organo]),
+		"_organo_listo",
+		{"organo": _organo, "destino": _organo},
+		"organo"
+	)
+
+func _organo_listo(respuesta: Dictionary, meta: Dictionary) -> void:
+	if str(meta.get("organo", "")) != _organo:
+		return
 	_organos_lista.clear()
 	if not bool(respuesta.get("ok", false)):
 		_organos_lista.append_text(str(respuesta.get("error", "No pude abrir este espacio.")))
@@ -1234,21 +1327,35 @@ func _mostrar(cual: String) -> void:
 		if es_tele:
 			_ver_tv()
 		else:
-			_pintar(_nucleo(["historial"]))
+			if _historial:
+				_historial.clear()
+				_historial.append_text("[color=#9a9ca4]…[/color]")
+			_pedir_nucleo(PackedStringArray(["historial"]), "_historial_hoy_listo", {"destino": "hoy"}, "historial_hoy")
 			_texto.grab_focus()
 
+func _historial_hoy_listo(dato: Dictionary, _meta: Dictionary) -> void:
+	if _modal_abierto != "hoy":
+		return
+	_pintar(dato)
+
 func _abrir() -> void:
+	if _espacio_abierto:
+		_cargar_menu_estado()
+		if _menu and _menu.visible:
+			_pintar_menu(_menu_donde)
+		return
 	var abierto := _nucleo(["abrir"])
 	if not bool(abierto.get("ok", false)):
 		_aviso(str(abierto.get("error", "No pude abrir el espacio.")), true)
 		return
+	_espacio_abierto = true
 	_titulo.text = str(abierto.get("trato", "Lautaro"))
-	_nucleo(["rutinas"])
-	_ver_tv()
-	_cargar_mesa()
 	_cargar_menu_estado()
 	if _menu and _menu.visible:
 		_pintar_menu(_menu_donde)
+	# Rutinas / tele / mesa: fuera del camino crítico del menú.
+	_pedir_nucleo(PackedStringArray(["rutinas"]), "_rutinas_listas", {})
+	call_deferred("_fijar_titulo")
 
 func _conectar_tv(id: String = "") -> void:
 	_aviso("Buscando una tele cerca…", false)
@@ -1285,7 +1392,11 @@ func _pintar_teles(respuesta: Dictionary) -> void:
 		_tv_opciones.add_child(boton)
 
 func _ver_tv() -> void:
-	var respuesta := _nucleo(["espacio", "tv_ver"])
+	_pedir_nucleo(PackedStringArray(["espacio", "tv_ver"]), "_tv_ver_listo", {"destino": "tv"}, "tv_ver")
+
+func _tv_ver_listo(respuesta: Dictionary, _meta: Dictionary) -> void:
+	if _modal_abierto != "tv":
+		return
 	if bool(respuesta.get("ok", false)) and bool(respuesta.get("conectado", false)):
 		var nombre := str(respuesta.get("nombre", ""))
 		_tv_estado.text = "%s · %s" % [nombre, str(respuesta.get("anfitrion", ""))]
@@ -1499,7 +1610,11 @@ func _parar_tv() -> void:
 	_aviso("Paró.", false)
 
 func _cargar_dia() -> void:
-	var hoy := _nucleo(["dia"])
+	_pedir_nucleo(PackedStringArray(["dia"]), "_dia_listo", {"destino": _modal_abierto}, "dia")
+
+func _dia_listo(hoy: Dictionary, _meta: Dictionary) -> void:
+	if _modal_abierto != "hoy" and _modal_abierto != "tv":
+		return
 	if bool(hoy.get("ok", false)):
 		var lineas: PackedStringArray = []
 		lineas.append(str(hoy.get("titulo", "")))
@@ -1509,7 +1624,11 @@ func _cargar_dia() -> void:
 		_nota.text = str(hoy.get("nota", ""))
 
 func _cargar_perfil() -> void:
-	var dato := _nucleo(["perfil"])
+	_pedir_nucleo(PackedStringArray(["perfil"]), "_perfil_listo", {"destino": "perfil"}, "perfil")
+
+func _perfil_listo(dato: Dictionary, _meta: Dictionary) -> void:
+	if _modal_abierto != "perfil":
+		return
 	if not bool(dato.get("ok", false)):
 		_aviso(str(dato.get("error", "No pude abrir el perfil.")), true)
 		return
@@ -1638,7 +1757,13 @@ func _buscar_archivo() -> void:
 	if consulta != "":
 		args.append("--texto")
 		args.append(consulta)
-	var dato := _nucleo(args)
+	_lista.clear()
+	_lista.append_text("[color=#9a9ca4]…[/color]")
+	_pedir_nucleo(args, "_archivo_listo", {"destino": "archivo"}, "archivo")
+
+func _archivo_listo(dato: Dictionary, _meta: Dictionary) -> void:
+	if _modal_abierto != "archivo":
+		return
 	_lista.clear()
 	if not bool(dato.get("ok", false)):
 		_lista.append_text(str(dato.get("error", "No pude leer el archivo.")))
@@ -1700,10 +1825,59 @@ func _aviso(texto: String, error: bool) -> void:
 	if texto != "" and _voz and (_cajon == null or not _cajon.visible):
 		_poner_linea(texto, error)
 
+func _clave_nucleo(args: PackedStringArray) -> String:
+	return " ".join(args)
+
+func _es_lectura_nucleo(args: PackedStringArray) -> bool:
+	if args.is_empty():
+		return false
+	var cmd := str(args[0])
+	match cmd:
+		"abrir", "historial", "perfil", "mesa", "misiones", "memoria", "entidades", "roster", "tareas", "mcp-ficha", "mcp-ajenos", "listar":
+			return true
+		"menu":
+			return args.size() == 1
+		"dia":
+			return args.size() == 1
+		"espacio":
+			if args.size() < 2:
+				return false
+			var accion := str(args[1])
+			return accion == "ver" or accion == "tv_ver" or accion == "clima"
+		_:
+			return false
+
+func _cache_leer(clave: String) -> Dictionary:
+	_nucleo_mutex.lock()
+	var entrada = _nucleo_cache.get(clave, null)
+	_nucleo_mutex.unlock()
+	if typeof(entrada) != TYPE_DICTIONARY:
+		return {}
+	if Time.get_ticks_msec() - int(entrada.get("t", 0)) > _CACHE_MS:
+		return {}
+	var dato = entrada.get("dato", {})
+	return dato if typeof(dato) == TYPE_DICTIONARY else {}
+
+func _cache_guardar(clave: String, dato: Dictionary) -> void:
+	_nucleo_mutex.lock()
+	_nucleo_cache[clave] = {"t": Time.get_ticks_msec(), "dato": dato.duplicate(true)}
+	_nucleo_mutex.unlock()
+
+func _cache_invalidar() -> void:
+	_nucleo_mutex.lock()
+	_nucleo_cache.clear()
+	_nucleo_mutex.unlock()
+
 func _nucleo(args: PackedStringArray) -> Dictionary:
 	var bin := _ruta_nucleo()
 	if bin == "":
 		return {"ok": false, "error": "No está el núcleo. En nucleo/, corré cargo build."}
+	var clave := _clave_nucleo(args)
+	var lectura := _es_lectura_nucleo(args)
+	if lectura:
+		var cached := _cache_leer(clave)
+		if not cached.is_empty():
+			return cached.duplicate(true)
 	var salida: Array = []
 	var codigo := OS.execute(bin, args, salida, true)
 	var texto := ""
@@ -1717,7 +1891,49 @@ func _nucleo(args: PackedStringArray) -> Dictionary:
 	var dato = JSON.parse_string(texto)
 	if typeof(dato) != TYPE_DICTIONARY:
 		return {"ok": false, "error": texto}
+	if lectura and bool(dato.get("ok", false)):
+		_cache_guardar(clave, dato)
+	elif not lectura:
+		_cache_invalidar()
 	return dato
+
+func _siguiente_pedido(slot: String) -> int:
+	var gen := int(_pedido_gen.get(slot, 0)) + 1
+	_pedido_gen[slot] = gen
+	return gen
+
+func _pedido_vigente(slot: String, gen: int) -> bool:
+	return int(_pedido_gen.get(slot, 0)) == gen
+
+func _pedir_nucleo(args: PackedStringArray, callback: String, meta: Dictionary = {}, slot: String = "") -> void:
+	var clave := slot if slot != "" else callback
+	var gen := _siguiente_pedido(clave)
+	var payload := meta.duplicate(true)
+	payload["_slot"] = clave
+	payload["_gen"] = gen
+	var hilo := Thread.new()
+	_carga_hilos.append(hilo)
+	hilo.start(_nucleo_en_fondo.bind(args, callback, gen, payload, hilo))
+
+func _nucleo_en_fondo(args: PackedStringArray, callback: String, gen: int, meta: Dictionary, hilo: Thread) -> void:
+	var dato := _nucleo(args)
+	call_deferred("_nucleo_fondo_listo", callback, gen, dato, meta, hilo)
+
+func _nucleo_fondo_listo(callback: String, gen: int, dato: Dictionary, meta: Dictionary, hilo: Thread) -> void:
+	if hilo != null and hilo.is_started():
+		hilo.wait_to_finish()
+	_carga_hilos.erase(hilo)
+	var slot := str(meta.get("_slot", callback))
+	if not _pedido_vigente(slot, gen):
+		return
+	var destino := str(meta.get("destino", ""))
+	if destino != "" and destino != _modal_abierto:
+		return
+	if callback != "" and has_method(callback):
+		call(callback, dato, meta)
+
+func _rutinas_listas(_respuesta: Dictionary, _meta: Dictionary) -> void:
+	pass
 
 func _armar_mapa() -> void:
 	_mapa_scroll = ScrollContainer.new()
@@ -2162,13 +2378,18 @@ func _abrir_modal(destino: String) -> void:
 		_guardar_fuera(_mesa_raiz)
 		_montar(_chat)
 		_chat_estado.text = ""
-		_pintar_chat(_nucleo(["historial"]))
+		if _chat_historial:
+			_chat_historial.clear()
+			_chat_historial.append_text("[color=#9a9ca4]…[/color]")
+		_pedir_nucleo(PackedStringArray(["historial"]), "_historial_chat_listo", {"destino": "hablar"}, "historial_chat")
 		_chat_linea.grab_focus()
 	elif destino == "mesa":
 		if _margen:
 			_margen.visible = false
 		_guardar_fuera(_chat)
 		_montar(_mesa_raiz)
+		if not _mesa_cargada or _mesa.is_empty():
+			_cargar_mesa()
 	else:
 		_guardar_fuera(_chat)
 		_guardar_fuera(_mesa_raiz)
@@ -2176,6 +2397,12 @@ func _abrir_modal(destino: String) -> void:
 			_margen.visible = true
 		_mostrar(destino)
 	_pintar_banda()
+	call_deferred("_fijar_titulo")
+
+func _historial_chat_listo(dato: Dictionary, _meta: Dictionary) -> void:
+	if _modal_abierto != "hablar":
+		return
+	_pintar_chat(dato)
 
 func _montar(nodo: Control) -> void:
 	if nodo == null or _modal_cuerpo == null:
@@ -2267,7 +2494,7 @@ func _clic_volver(event: InputEvent) -> void:
 
 func _clic_pagina(event: InputEvent, destino: String) -> void:
 	if _es_clic(event):
-		_mostrar(destino)
+		_abrir_modal(destino)
 
 func _nombre_pagina(cual: String) -> String:
 	var ficha := _ficha_organo(cual)
@@ -2558,11 +2785,14 @@ func _armar_mesa() -> void:
 	fila_linea.add_child(_linea)
 
 func _cargar_mesa() -> void:
-	var dato := _nucleo(["mesa"])
+	_pedir_nucleo(PackedStringArray(["mesa"]), "_mesa_lista", {}, "mesa")
+
+func _mesa_lista(dato: Dictionary, _meta: Dictionary) -> void:
 	if not bool(dato.get("ok", false)):
 		_aviso(str(dato.get("error", "No pude abrir la mesa.")), true)
 		return
 	_mesa = dato
+	_mesa_cargada = true
 	_pintar_mesa()
 
 func _pintar_mesa() -> void:
@@ -3283,13 +3513,15 @@ func _cargar_menu_estado() -> void:
 		_menu_estado = dato.get("piezas")
 
 func _crecer(destino: String) -> void:
-	var respuesta := _nucleo(["menu", "--texto", destino])
-	if bool(respuesta.get("ok", false)) and typeof(respuesta.get("piezas")) == TYPE_DICTIONARY:
-		_menu_estado = respuesta.get("piezas")
-		return
+	# Optimista: el click no espera al núcleo.
 	var pieza := _pieza_menu(destino).duplicate()
 	pieza["clics"] = int(pieza.get("clics", 0)) + 1
 	_menu_estado[destino] = pieza
+	_pedir_nucleo(PackedStringArray(["menu", "--texto", destino]), "_crecer_listo", {}, "menu_crecer")
+
+func _crecer_listo(respuesta: Dictionary, _meta: Dictionary) -> void:
+	if bool(respuesta.get("ok", false)) and typeof(respuesta.get("piezas")) == TYPE_DICTIONARY:
+		_menu_estado = respuesta.get("piezas")
 
 func _pedir_vinculo(destino: String) -> void:
 	_vinculo_de = destino
@@ -3585,10 +3817,14 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 func _ruta_nucleo() -> String:
+	if _nucleo_bin != "" and FileAccess.file_exists(_nucleo_bin):
+		return _nucleo_bin
 	var proyecto := ProjectSettings.globalize_path("res://")
-	for relativo in ["../nucleo/target/debug/deprocast", "../nucleo/target/release/deprocast"]:
+	# Preferir release: arranca mucho más rápido que debug.
+	for relativo in ["../nucleo/target/release/deprocast", "../nucleo/target/debug/deprocast"]:
 		var ruta: String = proyecto.path_join(relativo)
 		if FileAccess.file_exists(ruta):
+			_nucleo_bin = ruta
 			return ruta
 	return ""
 
