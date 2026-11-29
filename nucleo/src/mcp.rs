@@ -6,10 +6,47 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
-use crate::{corpus, entidades, liga, memoria, misiones, Error, Result};
+use crate::{clima, corpus, entidades, liga, memoria, misiones, Error, Result};
 
 const TOPE_POR_MINUTO: usize = 60;
 const VERSIONES: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
+pub const INSTRUCCIONES: &str = "Deprocast de solo lectura. Citá las piezas con [#id]. No escribe, no publica y no muestra credenciales. Tope de 60 llamadas por minuto. Una notificación no espera respuesta.";
+
+/// La ficha del servidor propio: nombre, contrato y herramientas. Sin la llamada a MCP ajenos.
+pub fn ficha() -> Value {
+    json!({
+        "nombre": "deprocast",
+        "titulo": "Deprocast",
+        "version": "1.1.0",
+        "instrucciones": INSTRUCCIONES,
+        "transporte": "stdio",
+        "tope_por_minuto": TOPE_POR_MINUTO,
+        "herramientas": herramientas(),
+    })
+}
+
+/// Lo que muestra la sección: ficha, bloque para pegar en un cliente, y los dos textos.
+pub fn seccion() -> Value {
+    let mut valor = ficha();
+    let exe = std::env::current_exe()
+        .ok()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "deprocast".into());
+    let config = json!({
+        "mcpServers": {
+            "deprocast": {
+                "command": exe,
+                "args": ["mcp"]
+            }
+        }
+    });
+    valor["config"] = config.clone();
+    valor["config_texto"] = serde_json::Value::String(serde_json::to_string_pretty(&config).unwrap_or_default());
+    valor["ensenar"] = json!(include_str!("../../docs/mcp/ensenar.md"));
+    valor["agentes"] = json!(include_str!("../../docs/mcp/agentes.md"));
+    valor
+}
 
 pub fn servir(ruta: &Path) -> Result<()> {
     let stdin = std::io::stdin();
@@ -76,7 +113,7 @@ fn uno_de(ruta: &Path, pedido: &Value, marcas: &mut Vec<u64>) -> Result<Option<S
                 "protocolVersion": version,
                 "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": { "name": "deprocast", "title": "Deprocast", "version": "1.1.0" },
-                "instructions": "Deprocast de solo lectura. Citá las piezas con [#id]. No escribe, no publica y no muestra credenciales."
+                "instructions": INSTRUCCIONES
             }))
         }
         "ping" => Ok(json!({})),
@@ -102,7 +139,14 @@ fn uno_de(ruta: &Path, pedido: &Value, marcas: &mut Vec<u64>) -> Result<Option<S
     }
 }
 
+fn es_puente(nombre: &str) -> bool {
+    nombre.contains("mcp_ajeno") || nombre.contains("mcp-ajeno")
+}
+
 fn llamar(ruta: &Path, nombre: &str, args: &Value) -> Result<String> {
+    if es_puente(nombre) {
+        return Err(Error("Esa herramienta no está en este MCP.".into()));
+    }
     let conn = super::conectar(ruta)?;
     match nombre {
         "buscar_corpus" => {
@@ -211,6 +255,26 @@ fn llamar(ruta: &Path, nombre: &str, args: &Value) -> Result<String> {
                 .collect::<Vec<_>>()
                 .join("\n"))
         }
+        "ver_televisor" => {
+            let dato = crate::televisor::ver(&conn)?;
+            if dato.get("conectado").and_then(Value::as_bool) == Some(true) {
+                Ok(format!(
+                    "Conectada: {} · {}",
+                    dato.get("nombre").and_then(Value::as_str).unwrap_or(""),
+                    dato.get("anfitrion").and_then(Value::as_str).unwrap_or("")
+                ))
+            } else {
+                Ok("No hay una tele conectada.".into())
+            }
+        }
+        "clima" | "tiempo" => {
+            let mut consulta = argumento(args, "consulta");
+            if consulta.is_empty() {
+                consulta = argumento(args, "texto");
+            }
+            let valor = clima::consultar(&conn, &consulta, nombre == "tiempo")?;
+            Ok(valor.get("texto").and_then(Value::as_str).unwrap_or("").to_string())
+        }
         "ver_historial" => {
             let mensajes = super::historial(ruta)?;
             if mensajes.is_empty() {
@@ -223,7 +287,11 @@ fn llamar(ruta: &Path, nombre: &str, args: &Value) -> Result<String> {
                 .join("\n\n"))
         }
         "" => Err(Error("Falta la herramienta.".into())),
-        otro => Err(Error(format!("No existe la herramienta {otro}."))),
+        otro => {
+            let conn = super::conectar(ruta)?;
+            let valor = super::api::ejecutar(&conn, otro, args)?;
+            Ok(valor.to_string())
+        }
     }
 }
 
@@ -238,6 +306,19 @@ fn herramientas() -> Vec<Value> {
         herramienta("ver_dia", "La fecha y la nota del día.", json!({}), &[]),
         herramienta("ver_roster", "Las fichas vivas de la liga.", json!({}), &[]),
         herramienta("ver_historial", "Los últimos turnos con Mastropiero.", json!({}), &[]),
+        herramienta(
+            "clima",
+            "Parte meteorológico completo del lugar donde se percibe al usuario, o de la consulta.",
+            json!({"consulta": {"type": "string"}, "texto": {"type": "string"}}),
+            &[],
+        ),
+        herramienta(
+            "tiempo",
+            "Hora local y el mismo parte, del lugar percibido o de la consulta.",
+            json!({"consulta": {"type": "string"}, "texto": {"type": "string"}}),
+            &[],
+        ),
+        herramienta("ver_televisor", "La tele de la casa que quedó conectada. No la busca ni le pasa nada.", json!({}), &[]),
     ]
 }
 
@@ -289,4 +370,45 @@ fn ahora_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+
+    #[test]
+    fn la_ficha_propia_no_es_un_puente() {
+        let ficha = ficha();
+        let nombres: Vec<&str> = ficha["herramientas"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| h["name"].as_str().unwrap())
+            .collect();
+        assert!(nombres.contains(&"buscar_corpus"));
+        assert!(nombres.iter().all(|n| !es_puente(n)));
+        let seccion = seccion();
+        let agentes = seccion["agentes"].as_str().unwrap();
+        let ensenar = seccion["ensenar"].as_str().unwrap();
+        assert!(agentes.contains(INSTRUCCIONES));
+        assert!(ensenar.contains("JSON-RPC"));
+        for nombre in &nombres {
+            assert!(agentes.contains(nombre), "{nombre}");
+        }
+        assert!(!agentes.contains("usar_mcp_ajeno"));
+        let respuesta = responder(
+            Path::new("/tmp/deprocast-mcp-ficha-no-abre"),
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(respuesta.contains(INSTRUCCIONES));
+        let puente = responder(
+            Path::new("/tmp/deprocast-mcp-ficha-no-abre"),
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"usar_mcp_ajeno","arguments":{"nombre":"x","herramienta":"y"}}}"#,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(puente.contains("Esa herramienta no está en este MCP."));
+    }
 }

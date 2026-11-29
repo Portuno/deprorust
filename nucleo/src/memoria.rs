@@ -38,6 +38,20 @@ pub fn asegurar(conn: &Connection) -> Result<()> {
 }
 
 pub fn recordar(conn: &Connection, texto: &str, tipo: &str, pieza_id: Option<i64>) -> Result<Recuerdo> {
+    guardar(conn, texto, tipo, "operador", pieza_id)
+}
+
+pub fn recordar_como(conn: &Connection, texto: &str, tipo: &str, creada_por: &str) -> Result<Recuerdo> {
+    guardar(conn, texto, tipo, creada_por, None)
+}
+
+fn guardar(
+    conn: &Connection,
+    texto: &str,
+    tipo: &str,
+    creada_por: &str,
+    pieza_id: Option<i64>,
+) -> Result<Recuerdo> {
     let texto = texto.split_whitespace().collect::<Vec<_>>().join(" ");
     if texto.is_empty() {
         return Err(Error("Un recuerdo vacío no se guarda.".into()));
@@ -47,12 +61,29 @@ pub fn recordar(conn: &Connection, texto: &str, tipo: &str, pieza_id: Option<i64
         return Ok(igual);
     }
     let fecha = crate::fecha_local();
+    let quien = if creada_por.trim().is_empty() { "operador" } else { creada_por.trim() };
     conn.execute(
         "INSERT INTO memoria (texto, tipo, fecha, pieza_id, estado, revisada, creada_por, creada_en)
-         VALUES (?1, ?2, ?3, ?4, 'vigente', 0, 'operador', ?5)",
-        params![texto, tipo, fecha, pieza_id, ahora_ms()],
+         VALUES (?1, ?2, ?3, ?4, 'vigente', 0, ?5, ?6)",
+        params![texto, tipo, fecha, pieza_id, quien, ahora_ms()],
     )?;
     leer(conn, conn.last_insert_rowid())
+}
+
+pub fn revisar(conn: &Connection, id: i64) -> Result<()> {
+    let n = conn.execute("UPDATE memoria SET revisada = 1 WHERE id = ?1 AND estado = 'vigente'", [id])?;
+    if n == 0 {
+        return Err(Error(format!("No hay un recuerdo vigente #{id}.")));
+    }
+    Ok(())
+}
+
+pub fn archivar(conn: &Connection, id: i64) -> Result<()> {
+    let n = conn.execute("UPDATE memoria SET estado = 'archivada' WHERE id = ?1", [id])?;
+    if n == 0 {
+        return Err(Error(format!("No existe el recuerdo {id}.")));
+    }
+    Ok(())
 }
 
 pub fn corregir(conn: &Connection, id: i64, texto: &str) -> Result<Recuerdo> {

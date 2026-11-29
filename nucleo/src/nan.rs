@@ -8,6 +8,14 @@ use crate::{Error, Result};
 
 pub const BASE_DEFECTO: &str = "https://api.nan.builders/v1";
 
+pub fn base() -> String {
+    let cruda = crate::claves::leer("NAN_BASE_URL").unwrap_or_default();
+    if cruda.starts_with("https://") && !cruda.contains(' ') && !cruda.contains('@') && cruda.len() < 200 {
+        return cruda.trim_end_matches('/').to_string();
+    }
+    BASE_DEFECTO.to_string()
+}
+
 const CADENA: &[&str] = &["deepseek-v4-flash", "qwen3.8-flash", "glm5.3-flash"];
 
 pub struct Paso {
@@ -25,8 +33,9 @@ pub struct Llamada {
 pub fn paso(base: &str, clave: &str, mensajes: &[Value], herramientas: &Value) -> Result<Paso> {
     let base = base.trim().trim_end_matches('/');
     let mut motivos = Vec::new();
-    for modelo in CADENA {
-        let tope = if *modelo == "deepseek-v4-flash" { 16384 } else { 4096 };
+    let modelos = modelos();
+    for modelo in &modelos {
+        let tope = if modelo == "deepseek-v4-flash" { 16384 } else { 4096 };
         match pedir(base, clave, modelo, mensajes, herramientas, tope) {
             Ok(mensaje) => {
                 let texto = mensaje.get("content").and_then(Value::as_str).unwrap_or("").trim().to_string();
@@ -47,6 +56,30 @@ pub fn paso(base: &str, clave: &str, mensajes: &[Value], herramientas: &Value) -
         }
     }
     Err(Error(format!("NaN no contestó. {}", motivos.join(" · "))))
+}
+
+pub fn paso_fijo(base: &str, clave: &str, modelo: &str, mensajes: &[Value], herramientas: &Value) -> Result<Paso> {
+    let mensaje = pedir(base, clave, modelo, mensajes, herramientas, 2048)?;
+    let texto = mensaje.get("content").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let llamadas = llamadas_de(&mensaje);
+    if texto.is_empty() && llamadas.is_empty() {
+        return Err(Error(format!("{modelo}: contestó vacío")));
+    }
+    Ok(Paso { mensaje, texto, llamadas })
+}
+
+pub fn modelos() -> Vec<String> {
+    modelos_de(std::env::var("NAN_CADENA_MASTROPIERO").ok().as_deref())
+}
+
+pub fn modelos_de(valor: Option<&str>) -> Vec<String> {
+    if let Some(valor) = valor {
+        let lista: Vec<String> = valor.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        if !lista.is_empty() {
+            return lista;
+        }
+    }
+    CADENA.iter().map(|s| (*s).to_string()).collect()
 }
 
 fn pedir(base: &str, clave: &str, modelo: &str, mensajes: &[Value], herramientas: &Value, max_tokens: u32) -> Result<Value> {
@@ -103,8 +136,10 @@ pub fn sistema(trato: &str, hora: &str, archivo: &str) -> String {
         "Sos Mastropiero, lo que piensa adentro de Deprocast, el exoesqueleto cognitivo de {trato}. \
 Trato de usted. Te dirigís a él como «{trato}». Lo útil primero, exacto y entero. Un remate como máximo, al final. \
 No inventes sobre {trato} ni sobre el archivo. Si algo no está, decilo. Si usás una pieza, citá [#id]. \
-Tenés herramientas: buscar el archivo, ver misiones, roster y memoria, recordar, forjar, publicar y tick. \
-Usalas cuando haga falta y contá en una frase qué hiciste. \
+Leer no cambia nada. Actuar escribe. Destruir solo si el operador ya dijo que sí. \
+No armes una reunión con hora y sin fecha. Como máximo diez vueltas. \
+Usá las herramientas cuando haga falta y contá en una frase qué hiciste. \
+Si pregunta la hora o el clima, usá tiempo o clima. Sin lugar, es donde lo percibís. No inventes cifras: salen del parte. \
 Ahora: {hora}.\n\nArchivo relacionado:\n{archivo}"
     )
 }

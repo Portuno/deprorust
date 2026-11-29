@@ -1,4 +1,13 @@
 nucleo/target/
+nucleo/target-gnu/
+nucleo/target-gnullvm/
+nucleo/*.exe
+nucleo/*.rlib
+nucleo/*.rmeta
+nucleo/*.d
+nucleo/*.o
+nucleo/link-gnullvm.py
+nucleo/link-gnullvm.cmd
 engine/node_modules/
 engine/node.exe
 engine/media/*.exe
@@ -12,3 +21,6 @@ deprocast-estado-*.json
 .env
 .env.*
 integraciones.env
+
+cara/.godot/
+*.uid

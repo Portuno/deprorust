@@ -1,0 +1,12 @@
+[Unit]
+Description=Deprocast
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/deprocast servir
+Environment=DEPROCAST_BIND=127.0.0.1
+Environment=DEPROCAST_PUERTO=7272
+Restart=always
+
+[Install]
+WantedBy=default.target

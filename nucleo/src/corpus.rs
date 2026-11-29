@@ -11,6 +11,9 @@ const VACIAS: &[&str] = &[
     "with", "that", "this", "from",
 ];
 
+pub const NIVELES: &[&str] = &["propia", "mia", "primaria", "investigacion", "generada"];
+pub const TIPOS: &[&str] = &["materia", "referencia", "ficha", "lista", "enlace"];
+
 const FUENTES: &[(&str, &str, &str, &str)] = &[
     (
         "operador",
@@ -146,8 +149,8 @@ pub fn ingerir(conn: &Connection, titulo: &str, contenido: &str, nivel: &str) ->
     if contenido.is_empty() {
         return Err(Error("Nada que ingerir: el contenido está vacío.".into()));
     }
-    let nivel = if nivel.is_empty() { "propia" } else { nivel };
-    if !matches!(nivel, "propia" | "primaria" | "investigacion" | "generada") {
+    let nivel = normalizar_nivel(nivel);
+    if !NIVELES.contains(&nivel) {
         return Err(Error(format!("Nivel desconocido: {nivel}")));
     }
     let titulo = titulo_de(titulo, contenido);
@@ -432,6 +435,17 @@ fn guardar(salida: &mut Vec<String>, actual: &mut String) {
         salida.push(std::mem::take(actual));
     } else {
         actual.clear();
+    }
+}
+
+fn normalizar_nivel(nivel: &str) -> &str {
+    match nivel.trim() {
+        "" | "propia" => "propia",
+        "mia" | "mía" => "mia",
+        "primaria" => "primaria",
+        "investigacion" | "investigación" => "investigacion",
+        "generada" => "generada",
+        otro => otro,
     }
 }
 

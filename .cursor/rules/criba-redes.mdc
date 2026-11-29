@@ -1,0 +1,15 @@
+---
+description: Criba 1-12 intra plataforma. El voto de Lautaro o de un agente elige la acción en la red.
+alwaysApply: true
+---
+
+# Criba de redes y agentes
+
+Intra plataforma. Un 9 en Mastodon no es un 9 en X. Todos los días los agentes criban las cuentas y extraen info. El voto, de Lautaro o del agente, condiciona la acción. Son cuatro bloques de tres números.
+
+- 1, 2 y 3: slop. Se silencia al usuario.
+- 4, 5 y 6: se agrega la extracción y no pasa nada más.
+- 7, 8 y 9: se vuelve a ese posteo y se lo boostea (like, retuit, guardar, compartir).
+- 10, 11 y 12: selección más fina. Se lo comenta, se sigue al usuario o se lo agrega a una lista hecha para eso.
+
+En cualquier puntaje se puede agregar un comentario. Es nota al pie, no el comentario público del 10–12. Muchas veces es una relación directa a un proyecto o una entidad que ya está registrada.

@@ -6,6 +6,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use crate::{ahora_ms, Error, Result};
 
 const JUGADOR: &str = "jugador";
+pub const NIVELES: &[&str] = &["principal", "primaria", "secundaria", "terciaria"];
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Mision {
@@ -58,14 +59,81 @@ pub fn fijar(conn: &Connection, nivel: &str, titulo: &str) -> Result<Mision> {
     if titulo.is_empty() {
         return Err(Error("La misión necesita título.".into()));
     }
+    let (titulo, hora) = partir_hora(titulo);
     let titulo: String = titulo.chars().take(200).collect();
-    match nivel {
-        "principal" => fijar_principal(conn, &titulo),
-        "primaria" => insertar(conn, "primaria", &titulo, "activa", Some(semana_actual())),
-        "secundaria" => insertar(conn, "secundaria", &titulo, "activa", None),
-        "terciaria" => side(conn, &titulo),
-        otro => Err(Error(format!("Nivel de misión inválido: {otro}"))),
+    let mision = match nivel {
+        "principal" => fijar_principal(conn, &titulo)?,
+        "primaria" => insertar(conn, "primaria", &titulo, "activa", Some(semana_actual()))?,
+        "secundaria" => insertar(conn, "secundaria", &titulo, "activa", None)?,
+        "terciaria" => side(conn, &titulo)?,
+        otro => return Err(Error(format!("Nivel de misión inválido: {otro}"))),
+    };
+    if let Some(hora) = hora {
+        let detalle: String = conn
+            .query_row("SELECT COALESCE(detalle, '') FROM misiones WHERE id = ?1", [mision.id], |f| f.get(0))
+            .unwrap_or_default();
+        let detalle = if detalle.trim().is_empty() { hora } else { format!("{detalle} {hora}") };
+        conn.execute("UPDATE misiones SET detalle = ?1 WHERE id = ?2", params![detalle, mision.id])?;
     }
+    Ok(mision)
+}
+
+pub fn marcar_disparos(conn: &Connection, texto: &str) -> Result<Vec<i64>> {
+    let mut ambito = normal(texto);
+    let hoy = crate::fecha_local();
+    if let Ok(bloqueos) = crate::territorio::bloqueos(conn, &hoy) {
+        for bloqueo in bloqueos {
+            ambito.push(' ');
+            ambito.push_str(&normal(&bloqueo.titulo));
+        }
+    }
+    let ics = crate::calendario::texto_configurado(conn);
+    for evento in crate::calendario::del_dia(&ics, &hoy) {
+        if let Some(lugar) = evento.lugar {
+            ambito.push(' ');
+            ambito.push_str(&normal(&lugar));
+        }
+    }
+    let mut stmt = conn.prepare(
+        "SELECT id, disparador FROM misiones WHERE personaje = 'jugador' AND nivel = 'terciaria' AND estado = 'activa' AND disparador IS NOT NULL",
+    )?;
+    let lados: Vec<(i64, String)> = stmt.query_map([], |f| Ok((f.get(0)?, f.get(1)?)))?.collect::<std::result::Result<_, _>>()?;
+    let palabras: Vec<String> = ambito.split_whitespace().filter(|w| w.chars().count() >= 5).map(str::to_string).collect();
+    let mut ids = Vec::new();
+    for (id, disparador) in lados {
+        let claves: Vec<String> = normal(&disparador)
+            .split_whitespace()
+            .filter(|w| w.chars().count() >= 5)
+            .map(str::to_string)
+            .collect();
+        if claves.iter().any(|clave| palabras.iter().any(|p| p == clave)) {
+            ids.push(id);
+        }
+    }
+    Ok(ids)
+}
+
+fn partir_hora(titulo: &str) -> (String, Option<String>) {
+    let lower = titulo.to_lowercase();
+    if let Some(i) = lower.find(" a las ") {
+        let resto = &titulo[i + " a las ".len()..];
+        let hora: String = resto.trim().chars().take_while(|c| c.is_ascii_digit() || *c == ':').collect();
+        let limpio = titulo[..i].trim();
+        if !hora.is_empty() && !limpio.is_empty() {
+            return (limpio.to_string(), Some(format!("a las {hora}")));
+        }
+    }
+    let bytes = titulo.as_bytes();
+    if let Some(pos) = bytes.windows(5).position(|w| {
+        w[0].is_ascii_digit() && w[1].is_ascii_digit() && w[2] == b':' && w[3].is_ascii_digit() && w[4].is_ascii_digit()
+    }) {
+        let hora = &titulo[pos..pos + 5];
+        let limpio = format!("{}{}", &titulo[..pos], &titulo[pos + 5..]).split_whitespace().collect::<Vec<_>>().join(" ");
+        if !limpio.is_empty() {
+            return (limpio, Some(hora.to_string()));
+        }
+    }
+    (titulo.to_string(), None)
 }
 
 pub fn listar(conn: &Connection) -> Result<Vec<Mision>> {
@@ -169,4 +237,93 @@ fn normal(s: &str) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Run {
+    pub id: i64,
+    pub nombre: String,
+    pub minutos: i64,
+    pub bandas: i64,
+}
+
+pub fn progreso(conn: &Connection, id: i64, valor: i64) -> Result<Mision> {
+    if !(0..=100).contains(&valor) {
+        return Err(Error("El progreso va de 0 a 100.".into()));
+    }
+    let _ = leer(conn, id)?;
+    conn.execute("UPDATE misiones SET progreso = ?1 WHERE id = ?2", params![valor, id])?;
+    leer(conn, id)
+}
+
+pub fn side_con_disparador(conn: &Connection, titulo: &str, disparador: &str) -> Result<Mision> {
+    let mision = fijar(conn, "terciaria", titulo)?;
+    if !disparador.trim().is_empty() {
+        conn.execute(
+            "UPDATE misiones SET disparador = ?1 WHERE id = ?2",
+            params![disparador.trim(), mision.id],
+        )?;
+    }
+    leer(conn, mision.id)
+}
+
+pub fn disenar_run(conn: &Connection, nombre: &str, minutos: i64, n: i64) -> Result<Run> {
+    let nombre = nombre.trim();
+    if nombre.is_empty() || n < 1 || minutos < n {
+        return Err(Error("La run necesita nombre, minutos y al menos una banda.".into()));
+    }
+    conn.execute(
+        "INSERT INTO runs (nombre, minutos, fecha, estado, creada_en) VALUES (?1, ?2, ?3, 'disenada', ?4)",
+        params![nombre, minutos, crate::fecha_local(), ahora_ms()],
+    )?;
+    let id = conn.last_insert_rowid();
+    let base = minutos / n;
+    let resto = minutos % n;
+    for orden in 1..=n {
+        let largo = base + if orden == n { resto } else { 0 };
+        conn.execute(
+            "INSERT INTO bandas (run_id, orden, minutos, titulo, estado) VALUES (?1, ?2, ?3, ?4, 'pendiente')",
+            params![id, orden, largo, format!("Banda {orden}")],
+        )?;
+    }
+    Ok(Run { id, nombre: nombre.into(), minutos, bandas: n })
+}
+
+pub fn plantilla_oficina(conn: &Connection) -> Result<Run> {
+    disenar_run(conn, "Mañana oficina", 180, 15)
+}
+
+pub fn reporte(conn: &Connection, cierre: bool) -> Result<String> {
+    let misiones = listar(conn)?;
+    let principal = misiones.iter().find(|m| m.nivel == "principal").map(|m| m.titulo.clone());
+    let primarias: Vec<String> = misiones
+        .iter()
+        .filter(|m| m.nivel == "primaria")
+        .map(|m| format!("{} ({}%)", m.titulo, m.progreso))
+        .collect();
+    let sides: Vec<String> = misiones.iter().filter(|m| m.nivel == "terciaria").map(|m| m.titulo.clone()).collect();
+    let runs: Vec<String> = {
+        let mut stmt = conn.prepare("SELECT nombre FROM runs ORDER BY id DESC LIMIT 1")?;
+        let filas = stmt.query_map([], |f| f.get(0))?.collect::<std::result::Result<Vec<String>, _>>()?;
+        filas
+    };
+    let mut partes = Vec::new();
+    partes.push(if cierre { "Cierre." } else { "A esta hora." }.to_string());
+    match principal {
+        Some(titulo) => partes.push(format!("Principal: {titulo}.")),
+        None => partes.push("Sin principal.".into()),
+    }
+    if primarias.is_empty() {
+        partes.push("Sin primarias.".into());
+    } else {
+        partes.push(format!("Primarias: {}.", primarias.join(", ")));
+    }
+    if !sides.is_empty() {
+        partes.push(format!("Side quests: {}.", sides.join(", ")));
+    }
+    match runs.first() {
+        Some(nombre) => partes.push(format!("Run: {nombre}.")),
+        None => partes.push("Sin run.".into()),
+    }
+    Ok(partes.join(" "))
 }

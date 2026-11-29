@@ -4,10 +4,12 @@ use std::collections::HashMap;
 use std::process::ExitCode;
 
 use deprocast::{
-    abrir, alta_entidad, anotar_dia, buscar, cargar_archivo, corregir_recuerdo, crear_proyecto, decir, dia,
-    fijar_mision, fijar_nan, fijar_trato, forjar, historial, importar, ingerir, listar, listar_entidades,
+    abrir, alta_entidad, anotar_dia, avanzar_mision, buscar, cargar_archivo, corregir_recuerdo, crear_proyecto, decir_en,
+    dia, doctor, ejecutar_en, fijar_mision, fijar_nan, fijar_trato, forjar, historial, importar, ingerir, listar,
+    listar_entidades, menu_tocar, menu_ver, menu_vincular, mesa,
     listar_memoria, listar_misiones, olvidar_nan, perfil, publicar_tarea, recordar, roster, ruta_por_defecto,
-    rutinas, guardar_calendario, servir_mcp, tareas_liga, tick_liga,
+    rutinas, guardar_calendario, servir_http, servir_mcp, seccion_mcp, tareas_liga, tick_liga,
+    anotar_mcp_ajeno, estudiar_mcp_ajeno, listar_mcp_ajenos, usar_mcp_ajeno, servir_espejo, servir_tv,
 };
 use serde_json::{json, Value};
 
@@ -16,13 +18,43 @@ fn main() -> ExitCode {
     let comando = match args.next() {
         Some(c) => c,
         None => {
-            eprintln!("Uso: deprocast abrir | perfil | dia | decir | historial | ingerir | buscar | listar | trato | nan | importar | mcp");
+            eprintln!("Uso: deprocast abrir | mesa | perfil | dia | decir | historial | ingerir | buscar | listar | trato | nan | importar | mcp | mcp-ficha | mcp-ajenos | mcp-anotar | mcp-estudiar | mcp-usar");
             return ExitCode::from(2);
         }
     };
     let ruta = ruta_por_defecto();
+    deprocast::preparar(&ruta);
     if comando == "mcp" {
         return match servir_mcp(&ruta) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::from(1)
+            }
+        };
+    }
+    if comando == "tv-espejo" {
+        let resto: Vec<String> = args.collect();
+        return match servir_espejo(&resto) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::from(1)
+            }
+        };
+    }
+    if comando == "tv-servir" {
+        let resto: Vec<String> = args.collect();
+        return match servir_tv(&resto) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::from(1)
+            }
+        };
+    }
+    if comando == "servir" {
+        return match servir_http(&ruta) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("{error}");
@@ -34,12 +66,29 @@ fn main() -> ExitCode {
         "abrir" => abrir(&ruta).map(|estado| serde_json::to_value(estado).expect("estado")),
         "historial" => historial(&ruta).map(|mensajes| json!({ "mensajes": mensajes })),
         "perfil" => perfil(&ruta).map(|p| serde_json::to_value(p).expect("perfil")),
+        "menu" => banderas(args).and_then(|flags| match (flags.get("texto"), flags.get("archivo")) {
+            (None, _) => menu_ver(&ruta),
+            (Some(id), None) => menu_tocar(&ruta, id),
+            (Some(id), Some(archivo)) => menu_vincular(&ruta, id, archivo),
+        }),
         "dia" => banderas(args).and_then(|flags| match flags.get("texto") {
             Some(texto) => anotar_dia(&ruta, texto).map(|d| serde_json::to_value(d).expect("dia")),
             None => dia(&ruta).map(|d| serde_json::to_value(d).expect("dia")),
         }),
         "misiones" => listar_misiones(&ruta).map(|misiones| json!({ "misiones": misiones })),
+        "mesa" => mesa(&ruta),
         "mision" => banderas(args).and_then(|flags| {
+            if flags.contains_key("id") || flags.contains_key("progreso") {
+                let id: i64 = flags
+                    .get("id")
+                    .and_then(|s| s.parse().ok())
+                    .ok_or_else(|| deprocast::Error("Falta --id.".into()))?;
+                let valor: i64 = flags
+                    .get("progreso")
+                    .and_then(|s| s.parse().ok())
+                    .ok_or_else(|| deprocast::Error("Falta --progreso.".into()))?;
+                return avanzar_mision(&ruta, id, valor).map(|mision| serde_json::to_value(mision).expect("misión"));
+            }
             let titulo = flags.get("texto").cloned().ok_or_else(|| deprocast::Error("Falta --texto.".into()))?;
             let nivel = flags.get("nivel").cloned().unwrap_or_else(|| "primaria".into());
             fijar_mision(&ruta, &nivel, &titulo).map(|mision| serde_json::to_value(mision).expect("misión"))
@@ -96,8 +145,11 @@ fn main() -> ExitCode {
                 fijar_nan(&ruta, &clave).map(|_| json!({ "nan": true }))
             }
         }
-        "decir" => texto_de(args)
-            .and_then(|texto| decir(&ruta, &texto).map(|turno| json!({ "turno": turno }))),
+        "decir" => banderas(args).and_then(|flags| {
+            let texto = flags.get("texto").cloned().ok_or_else(|| deprocast::Error("Falta --texto.".into()))?;
+            let con = flags.get("con").cloned().unwrap_or_else(|| "mastropiero".into());
+            decir_en(&ruta, &texto, &con).map(|turno| json!({ "turno": turno }))
+        }),
         "importar" => {
             let args: Vec<String> = args.collect();
             leer_importar(&args).and_then(|(archivo, forzar, avance)| {
@@ -125,6 +177,49 @@ fn main() -> ExitCode {
             Some(texto) => fijar_trato(&ruta, texto).map(|trato| json!({ "trato": trato })),
             None => abrir(&ruta).map(|estado| json!({ "trato": estado.trato })),
         }),
+        "doctor" => doctor(&ruta),
+        "mcp-ficha" => Ok(seccion_mcp()),
+        "mcp-ajenos" => listar_mcp_ajenos(&ruta),
+        "mcp-anotar" => banderas(args).and_then(|flags| {
+            let nombre = flags.get("texto").cloned().ok_or_else(|| deprocast::Error("Falta --texto.".into()))?;
+            let url = flags.get("url").cloned();
+            let comando = flags.get("comando").cloned();
+            let destino = match (url, comando) {
+                (Some(_), Some(_)) => return Err(deprocast::Error("Anotá una URL o un comando, no los dos.".into())),
+                (Some(url), None) => url,
+                (None, Some(comando)) => comando,
+                (None, None) => return Err(deprocast::Error("Falta --url o --comando.".into())),
+            };
+            anotar_mcp_ajeno(&ruta, &nombre, &destino)
+        }),
+        "mcp-estudiar" => banderas(args).and_then(|flags| {
+            let nombre = flags.get("texto").cloned().ok_or_else(|| deprocast::Error("Falta --texto.".into()))?;
+            estudiar_mcp_ajeno(&ruta, &nombre)
+        }),
+        "mcp-usar" => banderas(args).and_then(|flags| {
+            let nombre = flags.get("texto").cloned().ok_or_else(|| deprocast::Error("Falta --texto.".into()))?;
+            let herramienta = flags.get("herramienta").cloned().ok_or_else(|| deprocast::Error("Falta --herramienta.".into()))?;
+            let argumentos = match flags.get("args") {
+                Some(crudo) => serde_json::from_str(crudo).map_err(|_| deprocast::Error("Los argumentos no son JSON.".into()))?,
+                None => json!({}),
+            };
+            let confirmado = flags.get("confirmado").map(|v| v == "si" || v == "sí" || v == "true").unwrap_or(false);
+            usar_mcp_ajeno(&ruta, &nombre, &herramienta, &argumentos, confirmado)
+        }),
+        "compartir" => banderas(args).and_then(|flags| {
+            let mut cuerpo = serde_json::Map::new();
+            if let Some(texto) = flags.get("texto") {
+                cuerpo.insert("texto".into(), Value::String(texto.clone()));
+            }
+            if let Some(url) = flags.get("url") {
+                cuerpo.insert("url".into(), Value::String(url.clone()));
+            }
+            ejecutar_en(&ruta, "compartir", &Value::Object(cuerpo))
+        }),
+        "espacio" => {
+            let args: Vec<String> = args.collect();
+            leer_espacio(&args).and_then(|(accion, cuerpo)| ejecutar_en(&ruta, &accion, &cuerpo))
+        }
         otro => Err(deprocast::Error(format!("Comando desconocido: {otro}"))),
     };
     match resultado {
@@ -137,6 +232,42 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+fn leer_espacio(args: &[String]) -> deprocast::Result<(String, Value)> {
+    let mut accion = String::new();
+    let mut cuerpo = serde_json::Map::new();
+    let mut i = 0;
+    while i < args.len() {
+        if let Some(nombre) = args[i].strip_prefix("--") {
+            let sigue = args.get(i + 1).filter(|v| !v.starts_with("--")).cloned();
+            if nombre == "confirmado" && sigue.is_none() {
+                cuerpo.insert("confirmado".into(), Value::Bool(true));
+                i += 1;
+                continue;
+            }
+            let valor = sigue.ok_or_else(|| deprocast::Error(format!("Falta el valor de --{nombre}.")))?;
+            if nombre == "json" {
+                if let Value::Object(extra) = serde_json::from_str(&valor).unwrap_or(Value::Null) {
+                    cuerpo.extend(extra);
+                }
+            } else if nombre == "confirmado" {
+                cuerpo.insert("confirmado".into(), Value::Bool(valor == "true" || valor == "si" || valor == "sí"));
+            } else {
+                cuerpo.insert(nombre.to_string(), Value::String(valor));
+            }
+            i += 2;
+        } else if accion.is_empty() {
+            accion = args[i].clone();
+            i += 1;
+        } else {
+            i += 1;
+        }
+    }
+    if accion.is_empty() {
+        return Err(deprocast::Error("Falta la acción.".into()));
+    }
+    Ok((accion, Value::Object(cuerpo)))
 }
 
 fn leer_importar(args: &[String]) -> deprocast::Result<(std::path::PathBuf, bool, Option<std::path::PathBuf>)> {

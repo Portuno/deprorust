@@ -3,10 +3,10 @@
 use rusqlite::Connection;
 use serde_json::{json, Value};
 
-use crate::{corpus, liga, memoria, misiones, Error, Result};
+use crate::{api, chat_reglas, corpus, liga, memoria, misiones, Error, Result};
 
 pub fn esquema() -> Value {
-    json!([
+    let mut lista = vec![
         herramienta("buscar_corpus", "Busca en el archivo y devuelve piezas con id.", json!({"consulta": {"type": "string"}}), &["consulta"]),
         herramienta("ver_misiones", "Las misiones abiertas del jugador.", json!({}), &[]),
         herramienta("ver_roster", "Las fichas vivas de la liga.", json!({}), &[]),
@@ -14,8 +14,10 @@ pub fn esquema() -> Value {
         herramienta("recordar", "Anota un recuerdo del operador. No duplica el mismo texto.", json!({"texto": {"type": "string"}, "tipo": {"type": "string"}}), &["texto"]),
         herramienta("forjar", "Forja un agente de una clase. El Omnívoro no se forja.", json!({"clase": {"type": "string"}}), &["clase"]),
         herramienta("publicar", "Publica un encargo en el bus.", json!({"clase": {"type": "string"}, "texto": {"type": "string"}}), &["clase", "texto"]),
-        herramienta("tick", "Un tick de la liga: purga, reparte y corre.", json!({}), &[])
-    ])
+        herramienta("tick", "Un tick de la liga: purga, reparte y corre.", json!({}), &[]),
+    ];
+    lista.extend(api::catalogo());
+    Value::Array(lista)
 }
 
 pub fn ejecutar(conn: &Connection, nombre: &str, args: &Value) -> Result<Value> {
@@ -38,7 +40,7 @@ pub fn ejecutar(conn: &Connection, nombre: &str, args: &Value) -> Result<Value> 
         "forjar" => Ok(serde_json::to_value(liga::forjar(conn, &texto("clase"), None)?).unwrap_or(json!({}))),
         "publicar" => Ok(serde_json::to_value(liga::publicar(conn, &texto("clase"), &texto("texto"), None)?).unwrap_or(json!({}))),
         "tick" => Ok(serde_json::to_value(liga::tick(conn)?).unwrap_or(json!([]))),
-        otro => Err(Error(format!("Herramienta desconocida: {otro}"))),
+        otro => api::ejecutar(conn, otro, &chat_reglas::filtrar_confirmado(conn, args)),
     }
 }
 

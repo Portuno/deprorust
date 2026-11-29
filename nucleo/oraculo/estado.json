@@ -1,0 +1,20 @@
+{"format":"deprocast-estado","version":1,"app":{"version":"1.0.0","commit":"e49c512c4ee0114dc7ca588f5816636cb521bd25"},"exported_at":"2026-11-24T08:04:27Z","include_files":false,"files":0,"bytes_files":0,
+"purpose":"oraculo e49c512c4ee0114dc7ca588f5816636cb521bd25",
+"counts":{"corpus":1,"entidades":1,"misiones":1,"agentes":1,"movimientos":1},
+"tables":{
+"corpus":{"columns":["id","fuente","titulo","contenido","estado","nivel","tipo","creado_en"],"rows":[
+[1,"operador","Quinoto del oraculo","el quinoto del oraculo esta en el archivo","disponible","propia","materia",1]]}
+,
+"entidades":{"columns":["id","tipo","nombre","creada_en"],"rows":[
+[1,"persona","Ana Oraculo",1]]}
+,
+"misiones":{"columns":["id","personaje","asignada_por","nivel","titulo","estado","progreso","creada_por","creada_en"],"rows":[
+[1,"jugador","operador","principal","Sostener el oraculo","activa",0,"operador",1]]}
+,
+"agentes":{"columns":["id","clase","estado","creador","motor","instrucciones","atributos","creado_en","xp"],"rows":[
+["BUS-0099","buscador","prueba","operador","local","Sos un buscador.","{}",1,0]]}
+,
+"movimientos":{"columns":["id","fecha","tipo","monto","detalle","origen"],"rows":[
+[1,"2026-11-24","gasto","12.50","cafe","oraculo"]]}
+}
+}

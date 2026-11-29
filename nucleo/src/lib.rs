@@ -1,19 +1,79 @@
 //! El primer aliento: un espacio, el creador, una conversación, y el corpus con cita.
 
+mod aire;
+mod api;
+mod biblioteca;
 mod calendario;
+mod captura;
+mod chat_reglas;
+mod claves;
+mod clima;
+mod conexiones;
 mod corpus;
+mod criba;
+mod criba_red;
+mod doctor;
 mod entidades;
+mod finanzas;
+mod geometria;
 mod herramientas;
 mod importar;
+mod infra;
 mod liga;
 mod mcp;
+mod mcp_ajeno;
 mod memoria;
 mod misiones;
 mod nan;
+mod organos;
+mod pedido;
+mod pipeline;
+mod profundidad;
+mod quantomos;
+mod respaldo;
 mod rutinas;
+mod servidor;
+mod televisor;
+mod territorio;
+mod validar;
+mod vista;
+mod vitalidad;
+mod web;
 
+pub use api::ejecutar_en;
+pub use doctor::revisar as doctor;
 pub use importar::{importar, Informe};
 pub use mcp::servir as servir_mcp;
+pub use mcp::seccion as seccion_mcp;
+pub use servidor::servir as servir_http;
+pub use televisor::arrancar as servir_tv;
+pub use televisor::arrancar_espejo as servir_espejo;
+
+pub fn listar_mcp_ajenos(ruta: &Path) -> Result<serde_json::Value> {
+    let conn = conectar(ruta)?;
+    mcp_ajeno::listar(&conn)
+}
+
+pub fn anotar_mcp_ajeno(ruta: &Path, nombre: &str, destino: &str) -> Result<serde_json::Value> {
+    let conn = conectar(ruta)?;
+    mcp_ajeno::anotar(&conn, nombre, destino)
+}
+
+pub fn estudiar_mcp_ajeno(ruta: &Path, nombre: &str) -> Result<serde_json::Value> {
+    let conn = conectar(ruta)?;
+    mcp_ajeno::estudiar(&conn, nombre)
+}
+
+pub fn usar_mcp_ajeno(
+    ruta: &Path,
+    nombre: &str,
+    herramienta: &str,
+    argumentos: &serde_json::Value,
+    confirmado: bool,
+) -> Result<serde_json::Value> {
+    let conn = conectar(ruta)?;
+    mcp_ajeno::usar(&conn, nombre, herramienta, argumentos, confirmado)
+}
 
 pub use corpus::Pieza;
 
@@ -26,6 +86,7 @@ use serde::Serialize;
 pub const NOMBRE_CREADOR: &str = "Lautaro Joaquin Sarni Santos Estiben Riveron";
 pub const ROL_CREADOR: &str = "creador";
 pub const TRATO_INICIAL: &str = "Lautaro";
+pub const ORACULO_WEB: &str = "e49c512c4ee0114dc7ca588f5816636cb521bd25";
 
 const TEXTO_MAX: usize = 32_000;
 
@@ -70,6 +131,7 @@ pub struct Dia {
     pub titulo: String,
     pub nota: String,
     pub agenda: Vec<String>,
+    pub partes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -87,6 +149,11 @@ pub struct Mensaje {
     pub rol: String,
     pub texto: String,
     pub creado_en: i64,
+}
+
+/// Lee `.env` e `integraciones.env` antes de hablar con NaN o con el calendario.
+pub fn preparar(ruta: &Path) {
+    claves::cargar(ruta);
 }
 
 /// `DEPROCAST_ESPACIO` si está puesta; si no, el espacio del usuario.
@@ -123,6 +190,10 @@ pub fn abrir(ruta: &Path) -> Result<Estado> {
 }
 
 pub fn decir(ruta: &Path, texto: &str) -> Result<Vec<Mensaje>> {
+    decir_en(ruta, texto, "mastropiero")
+}
+
+pub fn decir_en(ruta: &Path, texto: &str, con: &str) -> Result<Vec<Mensaje>> {
     let texto = texto.trim();
     if texto.is_empty() {
         return Err(Error("El mensaje está vacío.".into()));
@@ -130,8 +201,12 @@ pub fn decir(ruta: &Path, texto: &str) -> Result<Vec<Mensaje>> {
     if texto.chars().count() > TEXTO_MAX {
         return Err(Error(format!("El mensaje pasa de {TEXTO_MAX} caracteres.")));
     }
+    let con = if con.trim().is_empty() { "mastropiero" } else { con.trim() };
+    if con != "mastropiero" && con != "conexiones" {
+        return Err(Error("Esa conversación no existe.".into()));
+    }
     let conn = conectar(ruta)?;
-    let conversacion = conversacion_de(&conn)?;
+    let conversacion = conversacion_por(&conn, con)?;
     let ahora = ahora_ms();
     conn.execute(
         "INSERT INTO mensajes (conversacion_id, rol, texto, creado_en) VALUES (?1, 'operador', ?2, ?3)",
@@ -140,25 +215,46 @@ pub fn decir(ruta: &Path, texto: &str) -> Result<Vec<Mensaje>> {
     let id_operador = conn.last_insert_rowid();
     let respuesta_en = ahora_ms().max(ahora);
     let trato = creador_de(&conn)?.2;
-    let citas = corpus::buscar(&conn, texto, 5)?;
-    let respuesta = if let Some(clave) = clave_nan(&conn)? {
-        match dialogar(
-            &conn,
-            &clave,
-            &trato,
-            &hora_de(respuesta_en),
-            &corpus::citar(&citas),
-            &turnos_para_modelo(&conn, conversacion)?,
-        ) {
-            Ok(texto) => texto,
-            Err(error) => format!("{}\n\n{}", error, respuesta_de(&trato, respuesta_en, &citas)),
-        }
+    let (rol, respuesta) = if con == "conexiones" {
+        let respuesta = if let Some(nota) = conexiones::anotar(&conn, texto)? {
+            nota
+        } else if let Some(hecho) = web::frase(texto)? {
+            claves::tapar(&hecho)
+        } else {
+            match conexiones::pensar(&conn, &trato, &turnos_para_modelo(&conn, conversacion)?) {
+                Ok(texto) => texto,
+                Err(error) => claves::tapar(&error.0),
+            }
+        };
+        ("conexiones", respuesta)
     } else {
-        respuesta_de(&trato, respuesta_en, &citas)
+        chat_reglas::escriba(&conn, texto)?;
+        let _ = misiones::marcar_disparos(&conn, texto);
+        let citas = corpus::buscar(&conn, texto, 5)?;
+        let respuesta = if let Some(aviso) = chat_reglas::guardia(texto) {
+            aviso
+        } else if let Some(aviso) = vitalidad::entrada_de_sueno(&conn, texto)? {
+            aviso
+        } else if let Some(clave) = clave_nan(&conn)? {
+            match dialogar(
+                &conn,
+                &clave,
+                &trato,
+                &hora_de(respuesta_en),
+                &corpus::citar(&citas),
+                &turnos_para_modelo(&conn, conversacion)?,
+            ) {
+                Ok(texto) => texto,
+                Err(error) => format!("{}\n\n{}", error, respuesta_de(&trato, respuesta_en, &citas)),
+            }
+        } else {
+            respuesta_de(&trato, respuesta_en, &citas)
+        };
+        ("mastropiero", respuesta)
     };
     conn.execute(
-        "INSERT INTO mensajes (conversacion_id, rol, texto, creado_en) VALUES (?1, 'mastropiero', ?2, ?3)",
-        (conversacion, &respuesta, respuesta_en),
+        "INSERT INTO mensajes (conversacion_id, rol, texto, creado_en) VALUES (?1, ?2, ?3, ?4)",
+        (conversacion, rol, &respuesta, respuesta_en),
     )?;
     let id_mastropiero = conn.last_insert_rowid();
     Ok(vec![
@@ -170,7 +266,7 @@ pub fn decir(ruta: &Path, texto: &str) -> Result<Vec<Mensaje>> {
         },
         Mensaje {
             id: id_mastropiero,
-            rol: "mastropiero".into(),
+            rol: rol.into(),
             texto: respuesta,
             creado_en: respuesta_en,
         },
@@ -345,12 +441,89 @@ pub fn olvidar_nan(ruta: &Path) -> Result<()> {
     Ok(())
 }
 
+pub fn mesa(ruta: &Path) -> Result<serde_json::Value> {
+    let conn = conectar(ruta)?;
+    vista::mesa(&conn)
+}
+
+const MENU_CLAVE: &str = "menu_piezas";
+
+pub fn menu_ver(ruta: &Path) -> Result<serde_json::Value> {
+    let conn = conectar(ruta)?;
+    Ok(serde_json::json!({ "piezas": menu_leer(&conn)? }))
+}
+
+pub fn menu_tocar(ruta: &Path, id: &str) -> Result<serde_json::Value> {
+    let id = menu_id(id)?;
+    let conn = conectar(ruta)?;
+    let mut piezas = menu_leer(&conn)?;
+    let mut pieza = piezas.get(&id).and_then(|v| v.as_object()).cloned().unwrap_or_default();
+    let clics = pieza.get("clics").and_then(|v| v.as_i64()).unwrap_or(0).saturating_add(1);
+    pieza.insert("clics".into(), serde_json::json!(clics));
+    piezas.insert(id, serde_json::Value::Object(pieza));
+    menu_guardar(&conn, &piezas)?;
+    Ok(serde_json::json!({ "piezas": piezas }))
+}
+
+pub fn menu_vincular(ruta: &Path, id: &str, archivo: &str) -> Result<serde_json::Value> {
+    let id = menu_id(id)?;
+    let archivo = archivo.trim();
+    if archivo.is_empty() {
+        return Err(Error("Falta la carpeta o el archivo.".into()));
+    }
+    let camino = std::path::Path::new(archivo);
+    if !camino.exists() {
+        return Err(Error("No está esa carpeta o archivo.".into()));
+    }
+    let tipo = if camino.is_dir() { "carpeta" } else { "archivo" };
+    let conn = conectar(ruta)?;
+    let mut piezas = menu_leer(&conn)?;
+    let mut pieza = piezas.get(&id).and_then(|v| v.as_object()).cloned().unwrap_or_default();
+    pieza.insert("ruta".into(), serde_json::json!(archivo));
+    pieza.insert("tipo".into(), serde_json::json!(tipo));
+    piezas.insert(id, serde_json::Value::Object(pieza));
+    menu_guardar(&conn, &piezas)?;
+    Ok(serde_json::json!({ "piezas": piezas }))
+}
+
+fn menu_id(id: &str) -> Result<String> {
+    let id = id.trim();
+    if id.is_empty() || id.chars().count() > 80 || id.chars().any(|c| c.is_control()) {
+        return Err(Error("Esa pieza del menú no sirve.".into()));
+    }
+    Ok(id.to_string())
+}
+
+fn menu_leer(conn: &Connection) -> Result<serde_json::Map<String, serde_json::Value>> {
+    let crudo: String = conn
+        .query_row("SELECT valor FROM ajustes WHERE clave = ?1", [MENU_CLAVE], |f| f.get(0))
+        .unwrap_or_else(|_| "{}".into());
+    let valor: serde_json::Value = serde_json::from_str(&crudo).unwrap_or_else(|_| serde_json::json!({}));
+    Ok(valor.as_object().cloned().unwrap_or_default())
+}
+
+fn menu_guardar(conn: &Connection, piezas: &serde_json::Map<String, serde_json::Value>) -> Result<()> {
+    let texto = serde_json::to_string(piezas).unwrap_or_else(|_| "{}".into());
+    conn.execute(
+        "INSERT INTO ajustes (clave, valor) VALUES (?1, ?2)
+         ON CONFLICT(clave) DO UPDATE SET valor = excluded.valor",
+        (MENU_CLAVE, texto),
+    )?;
+    Ok(())
+}
+
+pub fn avanzar_mision(ruta: &Path, id: i64, valor: i64) -> Result<misiones::Mision> {
+    let conn = conectar(ruta)?;
+    misiones::progreso(&conn, id, valor)
+}
+
 pub fn dia(ruta: &Path) -> Result<Dia> {
     let conn = conectar(ruta)?;
     let fecha = fecha_local();
     let nota = nota_de(&conn, &fecha)?;
     let agenda = rutinas::agenda(&conn, &fecha).unwrap_or_default();
-    Ok(Dia { titulo: titulo_de_fecha(&fecha), fecha, nota, agenda })
+    let partes = vista::lineas_hoy(&conn)?;
+    Ok(Dia { titulo: titulo_de_fecha(&fecha), fecha, nota, agenda, partes })
 }
 
 pub fn anotar_dia(ruta: &Path, nota: &str) -> Result<Dia> {
@@ -417,7 +590,8 @@ pub fn contar_cuentas(ruta: &Path) -> Result<i64> {
     Ok(conn.query_row("SELECT COUNT(*) FROM cuentas", [], |fila| fila.get(0))?)
 }
 
-fn conectar(ruta: &Path) -> Result<Connection> {
+pub(crate) fn conectar(ruta: &Path) -> Result<Connection> {
+    claves::cargar(ruta);
     if let Some(dir) = ruta.parent() {
         if !dir.as_os_str().is_empty() {
             std::fs::create_dir_all(dir)
@@ -464,6 +638,13 @@ fn conectar(ruta: &Path) -> Result<Connection> {
     misiones::asegurar(&conn)?;
     liga::asegurar(&conn)?;
     rutinas::asegurar(&conn)?;
+    mcp_ajeno::asegurar(&conn)?;
+    organos::asegurar(&conn)?;
+    aire::asegurar(&conn)?;
+    infra::asegurar(&conn)?;
+    criba_red::asegurar(&conn)?;
+    televisor::asegurar(&conn)?;
+    profundidad::sembrar(&conn)?;
     Ok(conn)
 }
 
@@ -509,6 +690,12 @@ fn asegurar_conversacion(conn: &Connection) -> Result<()> {
         "INSERT INTO conversaciones (titulo, creada_en, con)
          SELECT 'Mastropiero', ?1, 'mastropiero'
          WHERE NOT EXISTS (SELECT 1 FROM conversaciones)",
+        [ahora_ms()],
+    )?;
+    conn.execute(
+        "INSERT INTO conversaciones (titulo, creada_en, con)
+         SELECT 'Conexiones', ?1, 'conexiones'
+         WHERE NOT EXISTS (SELECT 1 FROM conversaciones WHERE con = 'conexiones')",
         [ahora_ms()],
     )?;
     Ok(())
@@ -572,17 +759,24 @@ pub(crate) fn tiene_columna(conn: &Connection, tabla: &str, columna: &str) -> Re
 }
 
 fn conversacion_de(conn: &Connection) -> Result<i64> {
+    conversacion_por(conn, "mastropiero")
+}
+
+fn conversacion_por(conn: &Connection, con: &str) -> Result<i64> {
     if tiene_columna(conn, "conversaciones", "con")? {
         if let Some(id) = conn
             .query_row(
-                "SELECT id FROM conversaciones WHERE con = 'mastropiero' ORDER BY id DESC LIMIT 1",
-                [],
+                "SELECT id FROM conversaciones WHERE con = ?1 ORDER BY id DESC LIMIT 1",
+                [con],
                 |fila| fila.get(0),
             )
             .optional()?
         {
             return Ok(id);
         }
+    }
+    if con != "mastropiero" {
+        return Err(Error("Esa conversación no existe.".into()));
     }
     conn.query_row(
         "SELECT id FROM conversaciones ORDER BY id LIMIT 1",
@@ -609,8 +803,8 @@ fn dialogar(
         mensajes.push(serde_json::json!({ "role": role, "content": texto }));
     }
     let herramientas = herramientas::esquema();
-    for _ in 0..6 {
-        let paso = nan::paso(nan::BASE_DEFECTO, clave, &mensajes, &herramientas)?;
+    for _ in 0..10 {
+        let paso = nan::paso(&nan::base(), clave, &mensajes, &herramientas)?;
         if paso.llamadas.is_empty() {
             return Ok(paso.texto);
         }
@@ -634,15 +828,8 @@ fn dialogar(
     Err(Error("Corté acá: fueron demasiadas vueltas de herramientas.".into()))
 }
 
-fn clave_nan(conn: &Connection) -> Result<Option<String>> {
-    let valor: Option<String> = conn
-        .query_row(
-            "SELECT valor FROM ajustes WHERE clave = 'nan_api_key'",
-            [],
-            |fila| fila.get(0),
-        )
-        .optional()?;
-    Ok(valor.filter(|v| !v.trim().is_empty()))
+pub(crate) fn clave_nan(conn: &Connection) -> Result<Option<String>> {
+    Ok(claves::nan_clave(conn))
 }
 
 fn turnos_para_modelo(conn: &Connection, conversacion: i64) -> Result<Vec<(String, String)>> {
@@ -664,7 +851,66 @@ pub(crate) fn fecha_local() -> String {
     Local::now().format("%Y-%m-%d").to_string()
 }
 
-fn titulo_de_fecha(fecha: &str) -> String {
+pub(crate) fn zona_de(conn: &Connection) -> String {
+    if let Ok(zona) = std::env::var("MASTRO_ZONA") {
+        let zona = zona.trim();
+        if !zona.is_empty() {
+            return zona.to_string();
+        }
+    }
+    let guardada: String = conn
+        .query_row("SELECT valor FROM ajustes WHERE clave = 'zona'", [], |fila| fila.get(0))
+        .unwrap_or_default();
+    if guardada.trim().is_empty() {
+        "Europe/Madrid".into()
+    } else {
+        guardada.trim().to_string()
+    }
+}
+
+pub(crate) fn fecha_de_zona(conn: &Connection) -> String {
+    let utc = chrono::Utc::now();
+    let offset = offset_de(&zona_de(conn), utc);
+    utc.with_timezone(&offset).format("%Y-%m-%d").to_string()
+}
+
+pub(crate) fn semana_de_zona(conn: &Connection) -> String {
+    let fecha = fecha_de_zona(conn);
+    let dia = chrono::NaiveDate::parse_from_str(&fecha, "%Y-%m-%d").unwrap_or_else(|_| Local::now().date_naive());
+    let iso = dia.iso_week();
+    format!("{}-W{:02}", iso.year(), iso.week())
+}
+
+fn offset_de(zona: &str, utc: chrono::DateTime<chrono::Utc>) -> chrono::FixedOffset {
+    let nombre = zona.trim();
+    if let Some(horas) = nombre.strip_prefix("UTC+").or_else(|| nombre.strip_prefix('+')) {
+        if let Ok(h) = horas.parse::<i32>() {
+            return chrono::FixedOffset::east_opt(h * 3600).unwrap_or_else(|| chrono::FixedOffset::east_opt(3600).unwrap());
+        }
+    }
+    if nombre == "UTC" || nombre == "Z" {
+        return chrono::FixedOffset::east_opt(0).unwrap();
+    }
+    offset_madrid(utc)
+}
+
+fn offset_madrid(utc: chrono::DateTime<chrono::Utc>) -> chrono::FixedOffset {
+    let anio = utc.year();
+    let inicio = ultimo_domingo(anio, 3).and_hms_opt(1, 0, 0).unwrap().and_utc();
+    let fin = ultimo_domingo(anio, 10).and_hms_opt(1, 0, 0).unwrap().and_utc();
+    let segundos = if utc >= inicio && utc < fin { 2 * 3600 } else { 3600 };
+    chrono::FixedOffset::east_opt(segundos).unwrap()
+}
+
+fn ultimo_domingo(anio: i32, mes: u32) -> chrono::NaiveDate {
+    let mut dia = chrono::NaiveDate::from_ymd_opt(anio, mes, 31).unwrap();
+    while dia.weekday() != chrono::Weekday::Sun {
+        dia = dia.pred_opt().unwrap();
+    }
+    dia
+}
+
+pub(crate) fn titulo_de_fecha(fecha: &str) -> String {
     let hoy = Local::now().date_naive();
     let dias = [
         "lunes",
@@ -777,6 +1023,54 @@ mod tests {
     }
 
     #[test]
+    fn la_mesa_reune_el_dia_y_la_carta_avanza() {
+        let ruta = temporal();
+        abrir(&ruta).unwrap();
+        fijar_mision(&ruta, "principal", "Terminar la cara").unwrap();
+        let primaria = fijar_mision(&ruta, "primaria", "Escribir el comando").unwrap();
+        let ficha = forjar(&ruta, "buscador").unwrap();
+        publicar_tarea(&ruta, "buscador", "citar el archivo", None).unwrap();
+        {
+            let conn = conectar(&ruta).unwrap();
+            misiones::side_con_disparador(&conn, "Llamar a casa", "ensayo").unwrap();
+            territorio::evento(&conn, &fecha_local(), "Ensayo de la casa", "18:00", 90, false, "", "").unwrap();
+            vitalidad::registro(&conn, &fecha_local(), "sueno", "7").unwrap();
+        }
+        let tablero = mesa(&ruta).unwrap();
+        assert_eq!(tablero["trato"], "Lautaro");
+        assert_eq!(tablero["principal"]["titulo"], "Terminar la cara");
+        assert_eq!(tablero["primarias"][0]["titulo"], "Escribir el comando");
+        assert_eq!(tablero["fichas"][0]["id"], ficha.id);
+        assert_eq!(tablero["fichas"][0]["sigla"], "BUS");
+        assert_eq!(tablero["fichas"][0]["estado"], "prueba");
+        assert_eq!(tablero["tareas"][0]["estado"], "pendiente");
+        assert!(tablero["bloques"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["titulo"] == "Ensayo de la casa" && b["inicio"] == 1080));
+        assert!(tablero["disparadas"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["titulo"] == "Llamar a casa"));
+        assert!(tablero["dominios"].as_array().unwrap().iter().any(|d| d == "Vitalidad"));
+        let avanzada = avanzar_mision(&ruta, primaria.id, 25).unwrap();
+        assert_eq!(avanzada.progreso, 25);
+        assert!(avanzar_mision(&ruta, primaria.id, 140).is_err());
+        let piezas = menu_tocar(&ruta, "archivo").unwrap();
+        assert_eq!(piezas["piezas"]["archivo"]["clics"], 1);
+        let piezas = menu_tocar(&ruta, "archivo").unwrap();
+        assert_eq!(piezas["piezas"]["archivo"]["clics"], 2);
+        let carpeta = std::env::temp_dir();
+        let piezas = menu_vincular(&ruta, "archivo", carpeta.to_str().unwrap()).unwrap();
+        assert_eq!(piezas["piezas"]["archivo"]["tipo"], "carpeta");
+        assert_eq!(piezas["piezas"]["archivo"]["clics"], 2);
+        assert!(menu_vincular(&ruta, "archivo", "/no/existe/deprocast-menu").is_err());
+        let _ = std::fs::remove_file(&ruta);
+    }
+
+    #[test]
     fn el_archivo_se_cita_sin_modelo() {
         let ruta = temporal();
         abrir(&ruta).unwrap();
@@ -828,7 +1122,7 @@ mod tests {
         assert_eq!(fijar_trato(&ruta, "Lautaro").unwrap(), "Lautaro");
         let visto = perfil(&ruta).unwrap();
         assert_eq!(visto.nombre, NOMBRE_CREADOR);
-        assert!(!visto.nan);
+        assert_eq!(visto.nan, claves::leer("NAN_API_KEY").is_some());
         assert!(fijar_nan(&ruta, "corta").is_err());
         fijar_nan(&ruta, "nan-clave-de-prueba").unwrap();
         let vinculado = perfil(&ruta).unwrap();
@@ -837,7 +1131,7 @@ mod tests {
         let volcado = serde_json::to_string(&vinculado).unwrap();
         assert!(!volcado.contains("nan-clave-de-prueba"));
         olvidar_nan(&ruta).unwrap();
-        assert!(!perfil(&ruta).unwrap().nan);
+        assert_eq!(perfil(&ruta).unwrap().nan, claves::leer("NAN_API_KEY").is_some());
         let hoy = dia(&ruta).unwrap();
         assert!(hoy.titulo.contains("de "));
         assert!(hoy.nota.is_empty());
@@ -1133,4 +1427,84 @@ mod tests {
         let _ = std::fs::remove_file(&archivo);
         let _ = std::fs::remove_file(&ruta);
     }
+
+    #[test]
+    fn conexiones_anota_aparte_y_no_abre_una_ip_privada() {
+        let ruta = temporal();
+        abrir(&ruta).unwrap();
+        let cuenta = decir_en(&ruta, "cuenta gemini personal", "conexiones").unwrap();
+        assert_eq!(cuenta[1].rol, "conexiones");
+        assert!(cuenta[1].texto.contains("Anoté la cuenta gemini · personal"));
+        let radar = decir_en(&ruta, "radar boe ayudas del puerto", "conexiones").unwrap();
+        assert!(radar[1].texto.contains("Anoté el radar boe"));
+        let aparato = decir_en(&ruta, "aparato notebook de casa", "conexiones").unwrap();
+        assert!(aparato[1].texto.contains("Anoté el aparato"));
+        assert!(decir_en(&ruta, "hola", "otro").is_err());
+        let privada = decir_en(&ruta, "abrir http://127.0.0.1/secreto", "conexiones").unwrap();
+        assert!(privada[1].texto.contains("privada") || privada[1].texto.contains("localhost"));
+        if claves::leer("XAI_API_KEY").is_none() {
+            let falta = decir_en(&ruta, "qué brazos hay", "conexiones").unwrap();
+            assert!(falta[1].texto.contains("XAI_API_KEY"));
+        }
+        let vida = decir(&ruta, "sigo en mastropiero").unwrap();
+        assert_eq!(vida[1].rol, "mastropiero");
+        assert!(historial(&ruta).unwrap().iter().all(|m| !m.texto.contains("cuenta gemini")));
+        let serial = doctor(&ruta).unwrap().to_string();
+        assert!(serial.contains("grok"));
+        assert!(serial.contains("claude"));
+        assert!(serial.contains("instinct"));
+        assert!(!serial.contains("ANTHROPIC"));
+        let respuesta = servidor::responder(
+            &ruta,
+            &servidor::Pedido {
+                metodo: "POST".into(),
+                camino: "/v1/decir".into(),
+                cuerpo: "{\"texto\":\"cuenta drive la casa\",\"con\":\"conexiones\"}".into(),
+                acepta_stream: false,
+                clave: String::new(),
+                exige_clave: false,
+            },
+        );
+        assert!(respuesta.cuerpo.contains("Anoté la cuenta"));
+        let _ = std::fs::remove_file(&ruta);
+    }
+
+    #[test]
+    fn el_aire_convive_con_el_bluetooth_y_no_emite_sin_banda() {
+        let ruta = temporal();
+        abrir(&ruta).unwrap();
+        let dicho = |texto: &str| decir_en(&ruta, texto, "conexiones").unwrap().pop().unwrap().texto;
+        assert!(dicho("radio yaesu vhf").contains("yaesu"));
+        assert!(dicho("radio handy uhf").contains("handy"));
+        assert!(dicho("bluetooth auriculares audio").contains("auriculares"));
+        assert!(dicho("enlazar auriculares").contains("Enlacé"));
+        assert!(dicho("frecuencia simplex 145.5 FM").contains("145.5"));
+        assert!(dicho("escuchar handy simplex").contains("Escucho"));
+        assert!(dicho("emitir yaesu simplex").contains("banda"));
+        assert!(dicho("banda 2m 144 148 emision").contains("2m"));
+        assert!(dicho("emitir yaesu simplex").contains("escucha"));
+        assert!(dicho("cerrar handy").contains("Cerré"));
+        assert!(dicho("emitir yaesu simplex").contains("Emito"));
+        let movido = ejecutar_en(&ruta, "aire_mover", &serde_json::json!({"titulo": "simplex", "hz": "145.6"}));
+        assert!(movido.unwrap_err().0.contains("sesión"));
+        assert!(dicho("callar").contains("Callé"));
+        let quieto = dicho("aire");
+        assert!(quieto.contains("enlazado"));
+        assert!(!quieto.contains("callado"));
+        assert!(dicho("frecuencia uhf 433.92 FM").contains("433.92"));
+        assert!(dicho("banda solo 400 470 escucha").contains("escucha"));
+        assert!(dicho("emitir handy uhf").contains("escucha"));
+        assert!(dicho("wifi 6").contains("wifi"));
+        assert!(dicho("banda ism24 2400 2483 emision").contains("ism24"));
+        assert!(dicho("frecuencia ism 2437 FM").contains("2.437"));
+        assert!(dicho("emitir yaesu ism").contains("callar"));
+        let cedio = dicho("emitir yaesu ism callar");
+        assert!(cedio.contains("Callé"));
+        assert!(cedio.contains("wifi"));
+        assert!(dicho("aire").contains("callado"));
+        let _ = std::fs::remove_file(&ruta);
+    }
 }
+
+#[cfg(test)]
+mod port_tests;

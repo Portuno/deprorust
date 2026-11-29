@@ -1,0 +1,40 @@
+---
+description: Cada chat deja un markdown en Chat/, con título, estado y el log más nuevo arriba.
+alwaysApply: true
+---
+
+# Bitácora de cada chat
+
+Cada chat de este repositorio deja un markdown en `Chat/`. Lo escribís vos, en el mismo turno, antes de dar por terminada la respuesta.
+
+En el primer intercambio de un chat nuevo, creá el archivo. El título sale del tema de ese mensaje. El nombre es `Chat/AAAA-MM-DD-titulo-corto.md`, con la fecha de apertura. Si ese nombre ya existe, agregá una palabra que lo distinga.
+
+En cada intercambio siguiente, agregá una entrada arriba del log. Lo más nuevo queda arriba. La entrada dice qué se pidió, qué se hizo y qué archivos cambiaron. Es corta: una o dos frases por parte. No es una transcripción ni un volcado de herramientas.
+
+El documento nace `abierto`. Pasa a `concluido` solo cuando Lautaro pide cerrarlo. Ahí `Cerrado` lleva fecha y hora, y bajo el encabezado queda una línea de qué dejó el chat. El log no se borra.
+
+Si el mismo hilo sigue, o si pide retomar ese archivo, el estado vuelve a `abierto` y la entrada nueva va arriba. No abras otro archivo para el mismo chat. Un chat nuevo abre un archivo nuevo. Retomar uno viejo es explícito: él nombra el documento, o el hilo sigue después de un cierre.
+
+Los markdown de `Chat/` que ya eran cierres no se reescriben.
+
+```markdown
+# Título del chat
+
+- Estado: abierto
+- Abierto: 2026-11-27 20:36
+- Cerrado: —
+
+## Log
+
+### 2026-11-27 20:40
+
+**Pedido.** …
+**Hecho.** …
+**Cambios.** `ruta/archivo`, `otra/ruta`
+
+### 2026-11-27 20:36
+
+**Pedido.** …
+**Hecho.** Se abre este documento.
+**Cambios.** `Chat/2026-11-27-titulo.md`
+```

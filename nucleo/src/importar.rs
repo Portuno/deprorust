@@ -136,6 +136,10 @@ fn correr(ruta: &Path, archivo: &Path, forzar: bool, avance: Option<&Path>) -> R
             conn.execute_batch("INSERT INTO corpus_fts(corpus_fts) VALUES('rebuild'); COMMIT;")?;
             conn.execute_batch("PRAGMA foreign_keys = ON;")?;
             crate::corpus::asegurar(&conn)?;
+            crate::organos::asegurar(&conn)?;
+            crate::aire::asegurar(&conn)?;
+            crate::profundidad::sembrar(&conn)?;
+            crate::rutinas::asegurar(&conn)?;
             super::asegurar_creador(&conn)?;
             super::asegurar_conversacion(&conn)?;
             Ok(Informe { tablas, filas, respaldo })
@@ -173,7 +177,10 @@ fn cargar(conn: &Connection, archivo: &Path, avance: Option<&Path>) -> Result<(i
         if cruda.is_empty() {
             continue;
         }
-        let sin_coma = cruda.trim_end_matches(',');
+        let sin_coma = cruda.trim_end_matches(',').trim_start_matches(',').trim();
+        if sin_coma.is_empty() {
+            continue;
+        }
         if !en_tablas {
             if sin_coma.contains("\"format\"") {
                 if !sin_coma.contains("\"format\":\"deprocast-estado\"") {
@@ -310,7 +317,7 @@ fn clasificar(nombre: &str) -> Result<(String, Clase)> {
     if nombre == "cuentas" {
         return Ok(("cuentas_red".into(), Clase::Nuevo));
     }
-    if VIVOS.contains(&nombre) {
+    if crate::organos::es_viva(nombre) || VIVOS.contains(&nombre) {
         return Ok((nombre.to_string(), Clase::Vivo));
     }
     if PROPIAS.contains(&nombre) {
@@ -437,15 +444,43 @@ fn partir_cabecera(linea: &str) -> Option<(String, Vec<String>, bool)> {
 
 fn parsear_fila(linea: &str) -> Result<Vec<Value>> {
     let s = linea.trim().trim_end_matches(',');
-    match serde_json::from_str::<Value>(s) {
-        Ok(Value::Array(fila)) => Ok(fila),
-        Ok(_) => Err(Error("La fila no es una lista.".into())),
-        Err(_) if s.ends_with("]}") => match serde_json::from_str::<Value>(&s[..s.len() - 2]) {
-            Ok(Value::Array(fila)) => Ok(fila),
-            _ => Err(Error("No pude leer la última fila de la tabla.".into())),
-        },
-        Err(error) => Err(Error(format!("No pude leer una fila: {error}"))),
+    if !s.starts_with('[') {
+        return Err(Error("La fila no es una lista.".into()));
     }
+    let mut profundidad = 0i32;
+    let mut en_texto = false;
+    let mut escape = false;
+    for (i, c) in s.char_indices() {
+        if en_texto {
+            if escape {
+                escape = false;
+                continue;
+            }
+            if c == '\\' {
+                escape = true;
+                continue;
+            }
+            if c == '"' {
+                en_texto = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => en_texto = true,
+            '[' => profundidad += 1,
+            ']' => {
+                profundidad -= 1;
+                if profundidad == 0 {
+                    return match serde_json::from_str::<Value>(&s[..=i]) {
+                        Ok(Value::Array(fila)) => Ok(fila),
+                        _ => Err(Error("No pude leer una fila.".into())),
+                    };
+                }
+            }
+            _ => {}
+        }
+    }
+    Err(Error("No pude leer una fila.".into()))
 }
 
 fn columnas(conn: &Connection, tabla: &str) -> Result<Vec<String>> {

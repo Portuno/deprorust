@@ -17,6 +17,20 @@ const XP_EXITO: i64 = 10;
 const XP_ASIGNACION: i64 = 2;
 const MIN_ESPECIALIDAD: i64 = 3;
 
+pub const CLASES: &[(&str, &str)] = &[
+    ("generativo", "GEN"),
+    ("ejecutivo", "EJE"),
+    ("gerente", "GER"),
+    ("buscador", "BUS"),
+    ("crawler", "CRA"),
+    ("vectorizador", "VEC"),
+    ("clasificador", "CLA"),
+    ("extractor", "EXT"),
+    ("auditor", "AUD"),
+];
+
+const FUNCIONES: &[&str] = &["eco", "cita", "clasifica", "extrae"];
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Ficha {
     pub id: String,
@@ -115,6 +129,10 @@ pub fn asegurar(conn: &Connection) -> Result<()> {
            tipo TEXT NOT NULL,
            texto TEXT NOT NULL,
            en INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS gasto_auto (
+           fecha TEXT PRIMARY KEY,
+           tokens INTEGER NOT NULL DEFAULT 0
          );",
     )?;
     Ok(())
@@ -192,12 +210,57 @@ pub fn tareas(conn: &Connection) -> Result<Vec<Tarea>> {
     Ok(out)
 }
 
+/// Encargos que todavía están sobre la mesa: pendientes o ya en una ficha.
+pub fn en_juego(conn: &Connection) -> Result<Vec<Tarea>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, clase, estado, asignada_a, dominio FROM tareas
+         WHERE estado IN ('pendiente', 'asignada') ORDER BY id LIMIT 12",
+    )?;
+    let filas = stmt.query_map([], fila_tarea)?;
+    let mut out = Vec::new();
+    for fila in filas {
+        out.push(fila?);
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Lapida {
+    pub id: String,
+    pub clase: String,
+    pub xp: i64,
+    pub causa: String,
+}
+
+pub fn lapidas_recientes(conn: &Connection) -> Result<Vec<Lapida>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, clase, xp, causa FROM lapidas ORDER BY retirado_en DESC LIMIT 4",
+    )?;
+    let filas = stmt.query_map([], |fila| {
+        Ok(Lapida {
+            id: fila.get(0)?,
+            clase: fila.get(1)?,
+            xp: fila.get(2)?,
+            causa: fila.get(3)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for fila in filas {
+        out.push(fila?);
+    }
+    Ok(out)
+}
+
 pub fn tick(conn: &Connection) -> Result<Vec<Evento>> {
     let ahora = ahora_ms();
     let mut eventos = Vec::new();
     purgar(conn, ahora, &mut eventos)?;
     repartir(conn, &mut eventos)?;
-    correr(conn, &mut eventos)?;
+    if let Some(motivo) = tope_alcanzado(conn)? {
+        eventos.push(Evento { tipo: "tope".into(), texto: format!("la liga no corre: {motivo}") });
+    } else {
+        correr(conn, &mut eventos)?;
+    }
     let n = numero(conn)? + 1;
     if eventos.is_empty() {
         conn.execute(
@@ -228,16 +291,76 @@ pub fn especializacion(conn: &Connection, agente: &str) -> Result<Option<String>
 }
 
 fn purgar(conn: &Connection, ahora: i64, eventos: &mut Vec<Evento>) -> Result<()> {
-    let limite = ahora - DIAS_SIN_CORRER * DIA_MS;
     let mut stmt = conn.prepare(
-        "SELECT id FROM agentes WHERE ultima_corrida IS NOT NULL AND ultima_corrida < ?1",
+        "SELECT id, clase, celda, COALESCE(ultima_corrida, creado_en), atributos FROM agentes",
     )?;
-    let ids: Vec<String> = stmt.query_map([limite], |f| f.get(0))?.collect::<std::result::Result<_, _>>()?;
-    for id in ids {
-        retirar(conn, &id, "siete días sin correr")?;
-        eventos.push(Evento { tipo: "retirado".into(), texto: format!("{id} se retiró: siete días sin correr") });
+    let filas: Vec<(String, String, Option<i64>, i64, String)> = stmt
+        .query_map([], |f| Ok((f.get(0)?, f.get(1)?, f.get(2)?, f.get(3)?, f.get(4)?)))?
+        .collect::<std::result::Result<_, _>>()?;
+    for (id, clase, celda, desde, atributos) in filas {
+        if clase.to_lowercase().contains("logos") || atributos.to_lowercase().contains("arquetipo") || celda.is_some() {
+            continue;
+        }
+        if ultimo_de_clase(conn, &clase, &id)? {
+            continue;
+        }
+        if desde >= ahora - DIAS_SIN_CORRER * DIA_MS {
+            continue;
+        }
+        if dias_de_liga(conn, desde, ahora)? < DIAS_SIN_CORRER {
+            continue;
+        }
+        retirar(conn, &id, "siete días de liga sin correr")?;
+        eventos.push(Evento { tipo: "retirado".into(), texto: format!("{id} se retiró: siete días de liga sin correr") });
     }
     Ok(())
+}
+
+fn ultimo_de_clase(conn: &Connection, clase: &str, id: &str) -> Result<bool> {
+    let n: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM agentes WHERE clase = ?1 AND id != ?2 AND estado != 'banca'",
+        params![clase, id],
+        |f| f.get(0),
+    )?;
+    Ok(n == 0)
+}
+
+fn dias_de_liga(conn: &Connection, desde: i64, ahora: i64) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT COUNT(DISTINCT date(en / 1000, 'unixepoch', 'localtime')) FROM cronica
+         WHERE en > ?1 AND en <= ?2 AND tipo != 'casa'",
+        params![desde, ahora],
+        |f| f.get(0),
+    )?)
+}
+
+pub fn anotar_gasto(conn: &Connection, tokens: i64) -> Result<()> {
+    let fecha = crate::fecha_local();
+    conn.execute(
+        "INSERT INTO gasto_auto (fecha, tokens) VALUES (?1, ?2)
+         ON CONFLICT(fecha) DO UPDATE SET tokens = tokens + excluded.tokens",
+        params![fecha, tokens.max(0)],
+    )?;
+    Ok(())
+}
+
+fn tope_alcanzado(conn: &Connection) -> Result<Option<String>> {
+    let crudo: Option<String> = conn
+        .query_row("SELECT valor FROM ajustes WHERE clave = 'tokens_dia_max'", [], |f| f.get(0))
+        .ok();
+    let max: i64 = crudo.and_then(|s| s.parse().ok()).unwrap_or(0);
+    if max <= 0 {
+        return Ok(None);
+    }
+    let fecha = crate::fecha_local();
+    let usados: i64 = conn
+        .query_row("SELECT tokens FROM gasto_auto WHERE fecha = ?1", [fecha], |f| f.get(0))
+        .unwrap_or(0);
+    if usados >= max {
+        Ok(Some(format!("{usados} de {max} tokens")))
+    } else {
+        Ok(None)
+    }
 }
 
 fn repartir(conn: &Connection, eventos: &mut Vec<Evento>) -> Result<()> {
@@ -246,7 +369,12 @@ fn repartir(conn: &Connection, eventos: &mut Vec<Evento>) -> Result<()> {
     let mut carga: HashMap<String, i64> = HashMap::new();
     for tarea in pendientes {
         let Some(agente) = elegir(conn, &tarea, &carga)? else {
-            eventos.push(Evento { tipo: "vacante".into(), texto: format!("la tarea {} no tiene candidato", tarea.id) });
+            let texto = if tarea.clase == "ejecutivo" || tarea.clase == "gerente" {
+                format!("la tarea {} espera un {}: no se recluta solo", tarea.id, tarea.clase)
+            } else {
+                format!("la tarea {} no tiene candidato", tarea.id)
+            };
+            eventos.push(Evento { tipo: "vacante".into(), texto });
             continue;
         };
         let cambios = conn.execute(
@@ -302,7 +430,7 @@ fn correr(conn: &Connection, eventos: &mut Vec<Evento>) -> Result<()> {
             .query_map(params![ficha.id, ritmo], |f| f.get(0))?
             .collect::<std::result::Result<_, _>>()?;
         for id in ids {
-            match salida_local(conn, id, &ficha.clase)? {
+            match producir(conn, id, &ficha.clase, &motor_de(conn, &ficha.id)?)? {
                 Ok(salida) => {
                     if let Some(motivo) = contrato(&ficha.clase, &salida) {
                         fallar(conn, id, &ficha, &motivo, eventos)?;
@@ -392,6 +520,9 @@ fn salida_local(conn: &Connection, tarea: i64, clase: &str) -> Result<std::resul
         .ok()
         .and_then(|v| v.get("texto").and_then(Value::as_str).map(str::to_string))
         .unwrap_or_default();
+    if texto.trim().is_empty() && !matches!(clase, "gerente" | "auditor") {
+        return Ok(Err(format!("falta texto para {clase}")));
+    }
     let salida = match clase {
         "buscador" => {
             let piezas = crate::corpus::buscar(conn, &texto, 3)?;
@@ -400,17 +531,58 @@ fn salida_local(conn: &Connection, tarea: i64, clase: &str) -> Result<std::resul
             }
             json!({"respuesta": piezas[0].titulo, "citas": piezas.iter().map(|p| p.id).collect::<Vec<_>>()})
         }
-        "generativo" => {
-            if texto.trim().is_empty() {
-                return Ok(Err("falta \"texto\"".into()));
-            }
-            json!({"texto": texto})
-        }
+        "generativo" => json!({"texto": texto}),
         "gerente" => json!({"decision": "reparte por la casa"}),
         "clasificador" => json!({"etiquetas": [texto]}),
+        "ejecutivo" => json!({"hecho": texto}),
+        "crawler" => {
+            if crate::biblioteca::destino_prohibido(&texto) {
+                return Ok(Err("destino privado o sin url".into()));
+            }
+            json!({"url": texto, "piezas": [texto]})
+        }
+        "vectorizador" => json!({"vectores": 1}),
+        "extractor" => json!({"campos": {"texto": texto}}),
+        "auditor" => {
+            let motivo = if texto.trim().is_empty() { "visto".to_string() } else { texto.clone() };
+            json!({"ok": true, "motivo": motivo})
+        }
         _ => return Ok(Err(format!("el motor local no cubre la clase {clase}"))),
     };
     Ok(Ok(salida))
+}
+
+fn producir(conn: &Connection, tarea: i64, clase: &str, motor: &str) -> Result<std::result::Result<Value, String>> {
+    if motor == "local" {
+        return salida_local(conn, tarea, clase);
+    }
+    if let Some(fun) = motor.strip_prefix("funcion:") {
+        if !FUNCIONES.contains(&fun) {
+            return Ok(Err("motor fuera de la lista blanca".into()));
+        }
+        return salida_funcion(conn, tarea, fun);
+    }
+    if motor == "llm" {
+        if std::env::var("DEPROCAST_LLM_LIGA").ok().as_deref() != Some("1") {
+            return Ok(Err("el motor llm está apagado (DEPROCAST_LLM_LIGA)".into()));
+        }
+        return Ok(Err("sin vuelta de NaN en este tick".into()));
+    }
+    Ok(Err("motor fuera de la lista blanca".into()))
+}
+
+fn salida_funcion(conn: &Connection, tarea: i64, fun: &str) -> Result<std::result::Result<Value, String>> {
+    match fun {
+        "eco" => salida_local(conn, tarea, "ejecutivo"),
+        "cita" => salida_local(conn, tarea, "buscador"),
+        "clasifica" => salida_local(conn, tarea, "clasificador"),
+        "extrae" => salida_local(conn, tarea, "extractor"),
+        _ => Ok(Err("motor fuera de la lista blanca".into())),
+    }
+}
+
+fn motor_de(conn: &Connection, id: &str) -> Result<String> {
+    Ok(conn.query_row("SELECT motor FROM agentes WHERE id = ?1", [id], |f| f.get(0))?)
 }
 
 fn contrato(clase: &str, salida: &Value) -> Option<String> {
@@ -428,20 +600,35 @@ fn contrato(clase: &str, salida: &Value) -> Option<String> {
         "generativo" => if texto(salida.get("texto")) { None } else { Some("falta \"texto\"".into()) },
         "gerente" => if texto(salida.get("decision")) { None } else { Some("falta \"decision\"".into()) },
         "clasificador" => {
-            if salida.get("etiquetas").and_then(Value::as_array).map(|a| !a.is_empty()).unwrap_or(false) {
+            if salida.get("etiquetas").and_then(Value::as_array).map(|a| !a.is_empty()).unwrap_or(false) { None } else { Some("sin etiquetas".into()) }
+        }
+        "ejecutivo" => if texto(salida.get("hecho")) { None } else { Some("falta \"hecho\"".into()) },
+        "crawler" => {
+            if texto(salida.get("url")) && salida.get("piezas").and_then(Value::as_array).map(|a| !a.is_empty()).unwrap_or(false) {
                 None
             } else {
-                Some("sin etiquetas".into())
+                Some("sin url".into())
             }
+        }
+        "vectorizador" => {
+            if salida.get("vectores").and_then(Value::as_i64).unwrap_or(0) > 0 { None } else { Some("sin vectores".into()) }
+        }
+        "extractor" => {
+            if salida.get("campos").and_then(Value::as_object).map(|o| !o.is_empty()).unwrap_or(false) { None } else { Some("sin campos".into()) }
+        }
+        "auditor" => {
+            if salida.get("ok").and_then(Value::as_bool).is_some() && texto(salida.get("motivo")) { None } else { Some("falta el veredicto".into()) }
         }
         _ => Some(format!("contrato sin motor para {clase}")),
     }
 }
 
 fn anotar(conn: &Connection, tarea: i64, agente: &str, ok: bool, salida: Option<&Value>) -> Result<()> {
-    let dominio: Option<String> = conn
-        .query_row("SELECT dominio FROM tareas WHERE id = ?1", [tarea], |f| f.get(0))
-        .optional()?;
+    let dominio: Option<String> = conn.query_row(
+        "SELECT dominio FROM tareas WHERE id = ?1",
+        [tarea],
+        |f| f.get::<_, Option<String>>(0),
+    )?;
     conn.execute(
         "INSERT INTO auditoria (tarea_id, agente_id, output, ok, dominio, en) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![tarea, agente, salida.map(|v| v.to_string()), ok, dominio, ahora_ms()],
@@ -461,18 +648,11 @@ fn designacion(conn: &Connection, sigla: &str) -> Result<String> {
 }
 
 fn sigla_de(clase: &str) -> Result<&'static str> {
-    Ok(match clase {
-        "generativo" => "GEN",
-        "ejecutivo" => "EJE",
-        "gerente" => "GER",
-        "buscador" => "BUS",
-        "crawler" => "CRA",
-        "vectorizador" => "VEC",
-        "clasificador" => "CLA",
-        "extractor" => "EXT",
-        "auditor" => "AUD",
-        otro => return Err(Error(format!("Clase desconocida: {otro}"))),
-    })
+    CLASES
+        .iter()
+        .find(|(nombre, _)| *nombre == clase)
+        .map(|(_, sigla)| *sigla)
+        .ok_or_else(|| Error(format!("Clase desconocida: {clase}")))
 }
 
 fn ritmo_de(clase: &str) -> i64 {
@@ -490,6 +670,60 @@ fn temple_de(clase: &str) -> i64 {
         "generativo" | "buscador" | "clasificador" => 1,
         _ => 1,
     }
+}
+
+pub fn nivel(xp: i64) -> i64 {
+    nivel_de(xp)
+}
+
+pub fn fijar_motor(conn: &Connection, id: &str, motor: &str) -> Result<()> {
+    if motor != "local" && motor != "llm" && !motor.strip_prefix("funcion:").is_some_and(|f| FUNCIONES.contains(&f)) {
+        return Err(Error("Motor fuera de la lista blanca.".into()));
+    }
+    let n = conn.execute("UPDATE agentes SET motor = ?1 WHERE id = ?2", params![motor, id])?;
+    if n == 0 {
+        return Err(Error(format!("No existe {id}.")));
+    }
+    Ok(())
+}
+
+pub fn vacantes(conn: &Connection) -> Result<Value> {
+    let mut mapa = serde_json::Map::new();
+    for (clase, _) in CLASES {
+        let n: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM agentes WHERE clase = ?1 AND estado IN ('prueba', 'activo', 'banca')",
+            [clase],
+            |f| f.get(0),
+        )?;
+        mapa.insert((*clase).into(), json!({"vivos": n, "tope": Value::Null}));
+    }
+    Ok(Value::Object(mapa))
+}
+
+pub fn cadena(clase: &str) -> String {
+    let mut mapa = HashMap::new();
+    if let Ok(valor) = std::env::var("NAN_CADENA_MASTROPIERO") {
+        mapa.insert("MASTROPIERO".into(), valor);
+    }
+    let especifica = format!("NAN_CADENA_{}", clase.to_uppercase());
+    if let Ok(valor) = std::env::var(&especifica) {
+        mapa.insert(clase.to_uppercase(), valor);
+    }
+    cadena_de(clase, &mapa)
+}
+
+pub fn cadena_de(clase: &str, mapa: &HashMap<String, String>) -> String {
+    if let Some(valor) = mapa.get(&clase.to_uppercase()) {
+        if !valor.trim().is_empty() {
+            return valor.clone();
+        }
+    }
+    if let Some(valor) = mapa.get("MASTROPIERO") {
+        if !valor.trim().is_empty() {
+            return valor.clone();
+        }
+    }
+    "deepseek-v4-flash,qwen3.8-flash,glm5.3-flash".into()
 }
 
 fn nivel_de(xp: i64) -> i64 {
