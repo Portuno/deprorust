@@ -31,7 +31,7 @@ El núcleo manda. Las tablas de órganos ya están (`organos.rs`). La puerta uni
 | Plata | `tesoro_firmar` firma y no mueve plata |
 | Redes | Voto y órdenes locales; no publica en X/Mastodon |
 | Explorar | Genérico + Firecrawl; faltan exploradores especializados |
-| YouTube cola | Siempre “sin transcripción todavía” |
+| YouTube cola | `youtube_tick` / latido: subtítulos vía `yt-dlp` (nucleo/bin o PATH); sin binario, lo dice |
 | Taller / Estudio | `producir` marca listo si hay ffmpeg; sin montaje/capas |
 | Directo | Sesión y notas; sin captura de pantalla/mic |
 | Google | Por Chrome; `gmail_*` no envían/borran nativo |

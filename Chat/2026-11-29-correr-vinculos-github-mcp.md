@@ -6,6 +6,12 @@
 
 ## Log
 
+### 2026-11-30 00:30
+
+**Pedido.** Seguir sin pedirle que entienda: release, Chiwt, media.
+**Hecho.** Chiwt server levantado; release rebuild; YouTube baja subtítulos con yt-dlp y `youtube_tick`; binario preferido release en la cara.
+**Cambios.** `nucleo/src/captura.rs`, `nucleo/src/api.rs`, `.gitignore`, `nucleo/PENDIENTES.md`
+
 ### 2026-11-29 23:54
 
 **Pedido.** Título sin DEBUG; todos los botones del menú vivos; menú ultra fluido (sin OS.execute bloqueante en el click).

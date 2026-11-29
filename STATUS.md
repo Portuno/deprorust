@@ -26,9 +26,9 @@ El Godot del sistema (3.1) no abre este proyecto. La ventana corre con Godot 4.7
 
 ## Qué no está (o está a medias)
 
-Streaming NaN, HTTP amplio estilo 1.0, transcripción YouTube, Taller/Directo con media real, Google nativo, bots Telegram en este proceso, publicación en redes, Fragua aplicar, takeout/encargos/nube. Detalle en `nucleo/PENDIENTES.md`.
+HTTP amplio estilo 1.0, Taller/Directo con media real, Google nativo, bots Telegram en este proceso, publicación en redes, Fragua aplicar, takeout/encargos/nube. YouTube ya baja subtítulos con `yt-dlp` (`youtube_tick` / latido). Chiwt por `127.0.0.1:8787`. Detalle en `nucleo/PENDIENTES.md`.
 
-NaN: sin crédito de construcción hasta el 1 de diciembre de 2026.
+NaN: crédito de construcción desde el 1 de diciembre de 2026.
 
 ## Cómo se abre
 

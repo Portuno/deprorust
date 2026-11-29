@@ -109,6 +109,7 @@ pub fn ejecutar(conn: &Connection, accion: &str, args: &Value) -> Result<Value> 
             Ok(json!({"deshecha": true}))
         }
         "youtube_encolar" => Ok(json!({"id": captura::encolar_youtube(conn, &pedido::texto(args, "url"))?})),
+        "youtube_tick" => Ok(json!({"hechos": captura::tick_youtube(conn)?})),
         "youtube_censo" => Ok(json!({"id": captura::censo_canal(conn, &texto, args)?})),
         "musica" => Ok(json!({"id": captura::musica(conn, &pedido::texto(args, "origen"), &titulo)?})),
         "puerta" => {
@@ -533,6 +534,7 @@ pub fn catalogo() -> Vec<Value> {
         ("plantilla_oficina", "actuar", "La plantilla de fábrica: 3 horas, 15 bandas de 12 minutos."),
         ("clasificar_captura", "actuar", "Una frase o una foto se vuelve comida, ejercicio, sueño, peso, gasto, ingreso, aprendizaje o manuscrito."),
         ("youtube_encolar", "actuar", "Encola un video. La transcripción reintenta."),
+        ("youtube_tick", "actuar", "Procesa un video de la cola: baja subtítulos con yt-dlp y los guarda."),
         ("puerta", "actuar", "Entra texto, foto, audio o link por Telegram o WhatsApp."),
         ("mano", "actuar", "La Mano juega un quántomo: peso, descartar o choca."),
         ("explorar", "actuar", "Explora una fuente pública. Nunca localhost ni una IP privada."),

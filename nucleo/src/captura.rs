@@ -1,5 +1,8 @@
 //! Captura: cuaderno, YouTube, la puerta y el clasificador. Los servicios de afuera se llaman, no se reescriben.
 
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::{ahora_ms, corpus, validar, Error, Result};
@@ -131,24 +134,186 @@ pub fn encolar_youtube(conn: &Connection, url: &str) -> Result<i64> {
 
 pub fn tick_youtube(conn: &Connection) -> Result<usize> {
     let mut stmt = conn.prepare(
-        "SELECT id, intentos FROM youtube_cola WHERE estado IN ('pendiente', 'reintento') ORDER BY id",
+        "SELECT id, url, intentos FROM youtube_cola WHERE estado IN ('pendiente', 'reintento') ORDER BY id LIMIT 1",
     )?;
-    let filas: Vec<(i64, i64)> = stmt.query_map([], |f| Ok((f.get(0)?, f.get(1)?)))?.collect::<std::result::Result<_, _>>()?;
-    for (id, intentos) in &filas {
+    let filas: Vec<(i64, String, i64)> = stmt
+        .query_map([], |f| Ok((f.get(0)?, f.get(1)?, f.get(2)?)))?
+        .collect::<std::result::Result<_, _>>()?;
+    let mut hechos = 0;
+    for (id, url, intentos) in filas {
+        hechos += 1;
         let siguiente = intentos + 1;
-        if siguiente >= 3 {
-            conn.execute(
-                "UPDATE youtube_cola SET intentos = ?1, estado = 'agotada', transcripcion = 'sin transcripción todavía' WHERE id = ?2",
-                params![siguiente, id],
-            )?;
-        } else {
-            conn.execute(
-                "UPDATE youtube_cola SET intentos = ?1, estado = 'reintento', transcripcion = 'sin transcripción todavía' WHERE id = ?2",
-                params![siguiente, id],
-            )?;
+        match traer_subtitulos(&url) {
+            Ok(texto) if !texto.trim().is_empty() => {
+                let recorte: String = texto.chars().take(80_000).collect();
+                conn.execute(
+                    "UPDATE youtube_cola SET intentos = ?1, estado = 'listo', transcripcion = ?2 WHERE id = ?3",
+                    params![siguiente, recorte, id],
+                )?;
+                let titulo = format!("YouTube · {url}");
+                let cuerpo = format!("# {titulo}\n\nFuente: {url}\n\n## Transcripción\n\n{recorte}");
+                let _ = corpus::ingerir(conn, &titulo, &cuerpo, "primaria");
+            }
+            Ok(_) => fallar_youtube(conn, id, siguiente, "el video no trajo subtítulos")?,
+            Err(error) => fallar_youtube(conn, id, siguiente, &error.0)?,
         }
     }
-    Ok(filas.len())
+    Ok(hechos)
+}
+
+fn fallar_youtube(conn: &Connection, id: i64, intentos: i64, motivo: &str) -> Result<()> {
+    let estado = if intentos >= 3 { "agotada" } else { "reintento" };
+    conn.execute(
+        "UPDATE youtube_cola SET intentos = ?1, estado = ?2, transcripcion = ?3 WHERE id = ?4",
+        params![intentos, estado, motivo, id],
+    )?;
+    Ok(())
+}
+
+fn traer_subtitulos(url: &str) -> Result<String> {
+    let yt = yt_dlp().ok_or_else(|| {
+        Error("Falta yt-dlp. Ponelo en nucleo/bin/yt-dlp o en PATH (DEPROCAST_YT_DLP).".into())
+    })?;
+    let dir = std::env::temp_dir().join(format!("deprocast-yt-{}", ahora_ms()));
+    fs::create_dir_all(&dir).map_err(|e| Error(format!("No pude crear la carpeta de subtítulos ({e})")))?;
+    let plantilla = dir.join("%(id)s");
+    let salida = Command::new(&yt)
+        .args([
+            "--skip-download",
+            "--write-auto-sub",
+            "--write-sub",
+            "--sub-langs",
+            "es,en",
+            "--sub-format",
+            "vtt/best",
+            "--no-playlist",
+            "--ignore-no-formats-error",
+            "--quiet",
+            "--no-warnings",
+            "-o",
+        ])
+        .arg(&plantilla)
+        .arg(url)
+        .output();
+    let resultado = match salida {
+        Ok(out) => out,
+        Err(error) => {
+            let _ = fs::remove_dir_all(&dir);
+            return Err(Error(format!("No pude correr yt-dlp ({error})")));
+        }
+    };
+    let vtt = primer_vtt(&dir);
+    let texto = match vtt.as_ref().and_then(|ruta| fs::read_to_string(ruta).ok()) {
+        Some(crudo) => limpiar_vtt(&crudo),
+        None => String::new(),
+    };
+    if texto.trim().is_empty() {
+        let err = String::from_utf8_lossy(&resultado.stderr);
+        let corto: String = err.chars().take(200).collect();
+        let _ = fs::remove_dir_all(&dir);
+        if !resultado.status.success() && !corto.is_empty() {
+            return Err(Error(format!("yt-dlp falló ({corto})")));
+        }
+        return Ok(String::new());
+    }
+    let _ = fs::remove_dir_all(&dir);
+    Ok(texto)
+}
+
+fn yt_dlp() -> Option<PathBuf> {
+    if let Ok(puesta) = std::env::var("DEPROCAST_YT_DLP") {
+        let ruta = PathBuf::from(puesta.trim());
+        if ruta.is_file() {
+            return Some(ruta);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let local = dir.join("yt-dlp");
+            if local.is_file() {
+                return Some(local);
+            }
+            let hermano = dir.join("../bin/yt-dlp");
+            if hermano.is_file() {
+                return Some(hermano);
+            }
+            // nucleo/target/release -> nucleo/bin/yt-dlp
+            if let Some(nucleo) = dir.parent().and_then(|p| p.parent()) {
+                let bin = nucleo.join("bin/yt-dlp");
+                if bin.is_file() {
+                    return Some(bin);
+                }
+            }
+        }
+    }
+    which("yt-dlp")
+}
+
+fn which(nombre: &str) -> Option<PathBuf> {
+    let salida = Command::new("which").arg(nombre).output().ok()?;
+    if !salida.status.success() {
+        return None;
+    }
+    let ruta = String::from_utf8_lossy(&salida.stdout).trim().to_string();
+    if ruta.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(ruta))
+    }
+}
+
+fn primer_vtt(dir: &Path) -> Option<PathBuf> {
+    let mut candidatos = Vec::new();
+    let entradas = fs::read_dir(dir).ok()?;
+    for entrada in entradas.flatten() {
+        let ruta = entrada.path();
+        if ruta.extension().and_then(|e| e.to_str()) == Some("vtt") {
+            candidatos.push(ruta);
+        }
+    }
+    candidatos.sort();
+    // Preferir español si está.
+    if let Some(es) = candidatos.iter().find(|p| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.contains(".es") || n.contains(".es-"))
+            .unwrap_or(false)
+    }) {
+        return Some(es.clone());
+    }
+    candidatos.into_iter().next()
+}
+
+fn limpiar_vtt(crudo: &str) -> String {
+    let mut lineas = Vec::new();
+    let mut ultima = String::new();
+    for linea in crudo.lines() {
+        let linea = linea.trim();
+        if linea.is_empty()
+            || linea.starts_with("WEBVTT")
+            || linea.starts_with("NOTE")
+            || linea.starts_with("Kind:")
+            || linea.starts_with("Language:")
+            || linea.contains("-->")
+            || linea.chars().all(|c| c.is_ascii_digit())
+        {
+            continue;
+        }
+        let limpia = linea
+            .replace("<c>", "")
+            .replace("</c>", "")
+            .replace("&nbsp;", " ")
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">");
+        let limpia = limpia.trim();
+        if limpia.is_empty() || limpia == ultima {
+            continue;
+        }
+        ultima = limpia.to_string();
+        lineas.push(limpia.to_string());
+    }
+    lineas.join("\n")
 }
 
 pub fn censo_canal(conn: &Connection, canal: &str, args: &serde_json::Value) -> Result<i64> {
