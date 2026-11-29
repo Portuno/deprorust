@@ -218,6 +218,7 @@ pub fn ver(conn: &Connection, espacio: &str) -> Result<serde_json::Value> {
         "cuentas" => ("Redes".into(), criba_red::lineas(conn)?),
         "discovery" => ("Discovery".into(), textos(conn, "SELECT fuente || ' · ' || consulta FROM exploraciones ORDER BY id DESC")?),
         "fragua" => ("Fragua".into(), textos(conn, "SELECT '#' || id || ' ' || estado || ' · ' || titulo FROM fragua ORDER BY id DESC")?),
+        "chiwt" => ("Chiwt".into(), crate::chiwt::lineas(conn)?),
         "revision" => ("Para validar".into(), validar::listar(conn)?.into_iter().map(|i| format!("#{} {} · {}", i.id, i.accion, i.titulo)).collect()),
         "grafo" => ("Grafo".into(), textos(conn, "SELECT nombre FROM grafo_nodos ORDER BY nombre")?),
         "liga" | "agentes" => ("Liga".into(), textos(conn, "SELECT id || ' · ' || clase || ' · ' || estado FROM agentes ORDER BY id")?),

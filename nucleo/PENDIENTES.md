@@ -24,9 +24,9 @@ El núcleo manda. Las tablas de órganos ya están (`organos.rs`). La puerta uni
 
 | Área | Qué falta |
 | --- | --- |
-| Chat NaN | Streaming real; más herramientas; adjuntos |
-| SSE `/v1/decir` | Parte una respuesta ya completa; no stream del modelo |
-| Stubs API | `anotar_prueba`, `juntar_suenos`, `puente_sueno`, `ver_fragua` |
+| Chat NaN | Streaming del primer modelo listo (cae a no-stream); adjuntos todavía no |
+| SSE `/v1/decir` | Todavía parte la respuesta ya completa hacia el cliente HTTP |
+| Chiwt | Puente local (`chiwt_*`); hace falta `pnpm dev` en 8787 para remoto |
 | Academia | Sin audio de sesión ni flujo rico de la web |
 | Plata | `tesoro_firmar` firma y no mueve plata |
 | Redes | Voto y órdenes locales; no publica en X/Mastodon |

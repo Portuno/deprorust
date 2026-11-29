@@ -161,7 +161,7 @@ const _ARBOL := {
 	],
 	"casa": [
 		["Plata", "plata"], ["Redes", "cuentas"], ["Campañas", "campanas"],
-		["Perfil", "perfil"], ["MCP", "mcp"],
+		["Chiwt", "chiwt"], ["Perfil", "perfil"], ["MCP", "mcp"],
 	],
 }
 const _TITULO := {
@@ -169,7 +169,7 @@ const _TITULO := {
 	"personas": "Personas", "criba72": "Criba 72", "mano": "Mano", "cuadernos": "Cuadernos",
 	"idiomas": "Idiomas", "libreria": "Librería", "prensa": "Prensa", "feed": "Feed",
 	"radar": "Radar", "observatorio": "Observatorio", "mapamundi": "Mapamundi",
-	"grafo": "Grafo", "discovery": "Explorar", "campanas": "Campañas",
+	"grafo": "Grafo", "discovery": "Explorar", "campanas": "Campañas", "chiwt": "Chiwt",
 }
 const _SIGLA := {
 	"GEN": "generativo",

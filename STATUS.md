@@ -20,7 +20,9 @@ El Godot del sistema (3.1) no abre este proyecto. La ventana corre con Godot 4.7
 
 **Cara.** Abre el espacio por CLI al binario. Formularios y listas por órgano. No habla HTTP.
 
-**Chat.** Con NaN: juego chico de herramientas, sin streaming real. Conexiones pide Grok (`XAI_API_KEY`).
+**Chat.** Con NaN: catálogo de `api` + juego chico; streaming del primer modelo (cae a no-stream). Conexiones pide Grok (`XAI_API_KEY`).
+
+**Chiwt.** Puente local `chiwt_*` hacia `127.0.0.1:8787`. Vínculos en el espacio; la cara tiene la página Chiwt.
 
 ## Qué no está (o está a medias)
 

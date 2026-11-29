@@ -79,6 +79,7 @@ pub const VIVAS: &[&str] = &[
     "aire_frecuencias",
     "aire_ocupantes",
     "aire_sesiones",
+    "chiwt_vinculos",
 ];
 
 pub fn es_viva(nombre: &str) -> bool {
@@ -634,6 +635,13 @@ pub fn asegurar(conn: &Connection) -> Result<()> {
          CREATE TABLE IF NOT EXISTS gasto_auto (
            fecha TEXT PRIMARY KEY,
            tokens INTEGER NOT NULL DEFAULT 0
+         );
+         CREATE TABLE IF NOT EXISTS chiwt_vinculos (
+           id INTEGER PRIMARY KEY AUTOINCREMENT,
+           project_id TEXT NOT NULL UNIQUE,
+           nombre TEXT NOT NULL DEFAULT '',
+           nota TEXT NOT NULL DEFAULT '',
+           creada_en INTEGER NOT NULL DEFAULT 0
          );",
     )?;
     Ok(())

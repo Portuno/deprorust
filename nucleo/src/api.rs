@@ -6,8 +6,8 @@ use rusqlite::Connection;
 use serde_json::{json, Value};
 
 use crate::{
-    aire, biblioteca, captura, clima, conectar, corpus, criba, criba_red, doctor, finanzas, infra, liga, memoria, misiones, pedido,
-    pipeline, profundidad, quantomos, respaldo, rutinas, territorio, validar, vista, vitalidad, Error, Result,
+    aire, biblioteca, captura, chiwt, clima, conectar, corpus, criba, criba_red, doctor, finanzas, infra, liga, memoria, misiones,
+    pedido, pipeline, profundidad, quantomos, respaldo, rutinas, territorio, validar, vista, vitalidad, Error, Result,
 };
 
 pub fn ejecutar_en(ruta: &Path, accion: &str, args: &Value) -> Result<Value> {
@@ -38,7 +38,24 @@ pub fn ejecutar(conn: &Connection, accion: &str, args: &Value) -> Result<Value> 
             let tipo = if tipo.is_empty() { "hecho" } else { &tipo };
             Ok(serde_json::to_value(memoria::recordar(conn, &texto, tipo, None)?).unwrap_or(json!({})))
         }
-        "anotar_prueba" | "juntar_suenos" | "puente_sueno" | "ver_fragua" => Ok(json!({"anotado": true})),
+        "anotar_prueba" => Ok(json!({
+            "id": profundidad::proponer_prueba(
+                conn,
+                pedido::entero(args, "fallo_id").or_else(|| pedido::entero(args, "id")).unwrap_or(0),
+                &if texto.is_empty() { pedido::texto(args, "prueba") } else { texto.clone() },
+            )?
+        })),
+        "juntar_suenos" => Ok(json!({"propuestas": profundidad::podar_suenos(conn)?})),
+        "puente_sueno" => Ok(json!({
+            "id": profundidad::puente_sueno(
+                conn,
+                pedido::entero(args, "a").unwrap_or(0),
+                pedido::entero(args, "b").unwrap_or(0),
+            )?
+        })),
+        "ver_fragua" => Ok(json!({
+            "abiertas": textos_fragua(conn)?,
+        })),
         "sellar_quantomo" => Ok(serde_json::to_value(quantomos::sellar(conn, pedido::entero(args, "id"), &texto, pedido::entero(args, "peso").unwrap_or(0))?).unwrap_or(json!({}))),
         "crear_quantomo" => Ok(serde_json::to_value(quantomos::crear(conn, &texto)?).unwrap_or(json!({}))),
         "proponer_quantomo" => Ok(serde_json::to_value(quantomos::proponer(conn, &texto, pedido::entero(args, "padre"))?).unwrap_or(json!({}))),
@@ -213,6 +230,47 @@ pub fn ejecutar(conn: &Connection, accion: &str, args: &Value) -> Result<Value> 
         "infra_muestra" => infra::muestra(),
         "clima" => clima::consultar(conn, &clima::consulta_de(args), false),
         "tiempo" => clima::consultar(conn, &clima::consulta_de(args), true),
+        "chiwt_estado" => Ok(chiwt::estado()),
+        "chiwt_listar" => chiwt::listar(conn),
+        "chiwt_remoto" => chiwt::listar_remoto(),
+        "chiwt_ver" => chiwt::ver_remoto(&id_chiwt(args)),
+        "chiwt_crear" => {
+            let creado = chiwt::crear_remoto(&if titulo.is_empty() { texto.clone() } else { titulo.clone() })?;
+            if let Some(id) = creado
+                .pointer("/project/id")
+                .or_else(|| creado.get("id"))
+                .and_then(Value::as_str)
+            {
+                let nombre = creado
+                    .pointer("/project/name")
+                    .or_else(|| creado.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or(id);
+                let _ = chiwt::vincular(conn, id, nombre, "creado desde Deprocast");
+            }
+            Ok(creado)
+        }
+        "chiwt_vincular" => chiwt::vincular(
+            conn,
+            &id_chiwt(args),
+            &if titulo.is_empty() { texto.clone() } else { titulo.clone() },
+            &pedido::texto(args, "nota"),
+        ),
+        "chiwt_prompt" => {
+            let prompt = if texto.is_empty() {
+                pedido::texto(args, "prompt")
+            } else {
+                texto.clone()
+            };
+            chiwt::prompt_remoto(&id_chiwt(args), &prompt)
+        }
+        "chiwt_livestream" => {
+            let instruction = {
+                let i = pedido::texto(args, "instruction");
+                if i.is_empty() { texto.clone() } else { i }
+            };
+            chiwt::livestream_remoto(&id_chiwt(args), &pedido::texto(args, "lut"), &instruction)
+        }
         "ubicar" => clima::ubicar(conn, &clima::consulta_de(args), &pedido::texto(args, "tipo")),
         "situar" => clima::situar(conn, pedido::entero(args, "id").unwrap_or(0)),
         "recorrido" => Ok(json!({"id": territorio::recorrido(conn, &titulo, &enteros(args, "lugares"))?})),
@@ -384,6 +442,34 @@ fn resolver(conn: &Connection, args: &Value) -> Result<Value> {
     }
 }
 
+fn id_chiwt(args: &Value) -> String {
+    let id = pedido::texto(args, "project_id");
+    if id.is_empty() {
+        pedido::texto(args, "id")
+    } else {
+        id
+    }
+}
+
+fn textos_fragua(conn: &Connection) -> Result<Vec<Value>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, titulo, estado, substr(plan, 1, 200) FROM fragua WHERE estado = 'abierta' ORDER BY id DESC LIMIT 20",
+    )?;
+    let filas = stmt.query_map([], |fila| {
+        Ok(json!({
+            "id": fila.get::<_, i64>(0)?,
+            "titulo": fila.get::<_, String>(1)?,
+            "estado": fila.get::<_, String>(2)?,
+            "plan": fila.get::<_, String>(3)?,
+        }))
+    })?;
+    let mut out = Vec::new();
+    for fila in filas {
+        out.push(fila?);
+    }
+    Ok(out)
+}
+
 fn compartir(conn: &Connection, texto: &str, url: &str) -> Result<Value> {
     let cuerpo = if !url.trim().is_empty() { url.trim() } else { texto.trim() };
     if cuerpo.is_empty() {
@@ -481,6 +567,18 @@ pub fn catalogo() -> Vec<Value> {
         ("infra_muestra", "leer", "Cinco sismos recientes de EMSC, en memoria. No se escriben."),
         ("clima", "leer", "Parte meteorológico completo: ahora, el día, doce horas y siete días. Sin texto, donde se percibe al usuario. Con texto, ese lugar. Las cifras salen del parte."),
         ("tiempo", "leer", "Hora local y el mismo parte completo. Sin texto, donde se percibe al usuario. Con texto, ese lugar."),
+        ("ver_fragua", "leer", "Planes abiertos de la Fragua."),
+        ("anotar_prueba", "actuar", "Propone una prueba para un fallo. Usa fallo_id o id y el texto de la prueba."),
+        ("juntar_suenos", "actuar", "Busca sueños repetidos y deja propuestas en la bandeja."),
+        ("puente_sueno", "actuar", "Propone un puente entre dos sueños (a y b) que citan piezas."),
+        ("chiwt_estado", "leer", "Si el servidor Chiwt responde en CHIWT_BASE o 127.0.0.1:8787."),
+        ("chiwt_listar", "leer", "Vínculos Chiwt guardados en el espacio y estado del servidor."),
+        ("chiwt_remoto", "leer", "Proyectos Chiwt en el servidor local."),
+        ("chiwt_ver", "leer", "Un proyecto Chiwt por project_id."),
+        ("chiwt_crear", "actuar", "Crea un proyecto en Chiwt y lo vincula. titulo o texto = nombre."),
+        ("chiwt_vincular", "actuar", "Anota un project_id de Chiwt en el espacio."),
+        ("chiwt_prompt", "actuar", "Manda un prompt creativo a un proyecto Chiwt. project_id + texto."),
+        ("chiwt_livestream", "actuar", "Aplica look de livestream en Chiwt. project_id; lut e instruction opcionales."),
     ] {
         out.push(json!({
             "type": "function",

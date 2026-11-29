@@ -6,6 +6,12 @@
 
 ## Log
 
+### 2026-11-29 23:50
+
+**Pedido.** Explicar mapa de pendientes; vínculos los deja él; construir ya (NaN en ~2 días; Chiwt creativo).
+**Hecho.** Stubs API cableados; streaming NaN del primer modelo con fallback; puente `chiwt_*` + página en la cara; catálogo NaN ampliado con Chiwt/Fragua/sueños.
+**Cambios.** `nucleo/src/chiwt.rs`, `nucleo/src/api.rs`, `nucleo/src/nan.rs`, `nucleo/src/organos.rs`, `nucleo/src/vista.rs`, `nucleo/src/claves.rs`, `cara/main.gd`, `integraciones.env.example`, `nucleo/PENDIENTES.md`
+
 ### 2026-11-29 23:42
 
 **Pedido.** Follow-up del inventario gaps web vs 1.1.

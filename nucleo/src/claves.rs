@@ -29,6 +29,8 @@ const CONFIG: &[&str] = &[
     "MASTRO_MOTOR",
     "FIRECRAWL_CUOTA",
     "FIRECRAWL_LECTURAS",
+    "CHIWT_BASE",
+    "CHWIT_BASE",
 ];
 
 pub fn aceptada(nombre: &str) -> bool {

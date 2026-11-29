@@ -6,6 +6,7 @@ mod biblioteca;
 mod calendario;
 mod captura;
 mod chat_reglas;
+mod chiwt;
 mod claves;
 mod clima;
 mod conexiones;
