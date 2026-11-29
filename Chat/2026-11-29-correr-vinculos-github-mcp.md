@@ -6,6 +6,18 @@
 
 ## Log
 
+### 2026-11-29 23:42
+
+**Pedido.** Follow-up del inventario gaps web vs 1.1.
+**Hecho.** Se reescriben `STATUS.md` y `nucleo/PENDIENTES.md` para alinearlos al código (órganos vivos; bloqueos y profundidad).
+**Cambios.** `STATUS.md`, `nucleo/PENDIENTES.md`
+
+### 2026-11-29 23:40
+
+**Pedido.** Inventario thorough (medium) de qué falta para seguir con todas las features web 1.0 + capa web 1.1.
+**Hecho.** `PENDIENTES`/`STATUS` desactualizados: academia/salud/plata/redes ya tienen tablas (`organos.rs`), acciones (`api.rs`) y menú en `cara/main.gd`. Bloqueadores: NaN hasta 1-dic, Chrome CDP, HTTP estrecho (`servidor.rs` 5 rutas vs `/api/*` de engine), streaming SSE post-facto, YouTube sin transcribir, Taller/Directo/Google/encargos a medias. No rehacer núcleo de órganos ni puerta unificada.
+**Cambios.** —
+
 ### 2026-11-29 23:35
 
 **Pedido.** Qué falta para seguir con todas las features de Deprocast web.

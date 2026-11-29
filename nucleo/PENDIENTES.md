@@ -1,18 +1,46 @@
-# Lo que falta pasar a Rust
+# Lo que falta (1.1 frente a la web)
 
-El núcleo manda. Lo que está acá ya corre en el binario. Lo que sigue espera, en el orden del port, porque cada pieza se apoya en la anterior. No se porta todo junto y el esquema de la 1.0 no se rediseña en el camino.
+El núcleo manda. Las tablas de órganos ya están (`organos.rs`). La puerta unificada es `api.rs`. La cara abre esos espacios por CLI. Este archivo no lista “crear academia/salud/plata/redes”: eso ya pasó.
 
 ## Ya está
 
-- El espacio: un SQLite por portador, la cuenta del creador y el trato.
-- El turno: se guarda, sobrevive al cierre y, si hay clave, lo contesta NaN.
-- El día: la fecha y una nota.
-- El corpus: las fuentes de fábrica, la búsqueda con cita y la ingesta de una nota, un `.txt` o un `.md` partido por sección.
-- Entidades, memoria y misiones del jugador. Una entidad repetida no se duplica. Corregir un recuerdo deja la versión vieja. Hay una sola principal vigente. Las side quests dichas dos veces tampoco se duplican. Todavía no hay escriba automático ni runs.
-- La liga: el bus, el roster, el tick, el gerente de un proyecto y el auditor. Un buscador local cita el corpus o falla. Tres éxitos lo pasan a activo. Mastropiero no se forja. El motor de las demás clases, salvo generativo, gerente y clasificador, todavía es local y corto.
-- Rutinas y calendario. A las 08:00 del lunes, si no hay primarias, las metas vigentes se vuelven primarias. A las 08:30 el saludo, a las 22:30 el cierre, el domingo a las 21:00 el reporte. El calendario lee un ICS pegado o una URL, con día entero y repetición semanal. El resto de las rutinas de la 1.0 espera a sus órganos.
-- El chat con herramientas, cuando hay NaN: buscar el archivo, ver misiones, roster y memoria, recordar, forjar, publicar y tick. Como máximo seis vueltas. Falta el streaming y la aprobación de lo destructivo.
+- Espacio SQLite, creador, trato, día, corpus FTS, importador.
+- Entidades, memoria, misiones, runs, liga (bus, roster, tick), rutinas y calendario ICS.
+- Órganos vivos: academia, salud, plata, redes/criba, biblioteca, captura, quantomos, fragua (propuestas), aire, TV, clima, infra, etc.
+- Claves, doctor, MCP stdin (solo lectura) + MCP ajenos.
+- Chat NaN con juego chico de herramientas y bandeja de validación.
+- Cara Godot con menú de órganos y formularios mínimos.
 
-## El resto
+## Bloquea seguir features web
 
-Academia, salud, plata y redes, de a uno. Cada uno es un órgano periférico: no cambia el núcleo y no se adelanta a la liga.
+1. **Docs viejos** — este archivo y `STATUS.md` ya no dicen “faltan órganos”.
+2. **NaN sin crédito** hasta el 1 de diciembre de 2026 (`integraciones.env.example`).
+3. **Grok** — falta `XAI_API_KEY` para Conexiones.
+4. **Chrome CDP** — `:9222` / `:9223` para Claude, Varona, Instinct, Gemini, Google.
+5. **HTTP estrecho** — `servidor.rs` solo tiene doctor/hoy/decir/espacio/compartir. La web 1.0 tenía decenas de `/api/*`. La cara no usa HTTP: llama al binario.
+6. **ffmpeg / Firecrawl** — hace falta para Taller/media y páginas bien traídas.
+
+## A medias (profundidad, no esquema)
+
+| Área | Qué falta |
+| --- | --- |
+| Chat NaN | Streaming real; más herramientas; adjuntos |
+| SSE `/v1/decir` | Parte una respuesta ya completa; no stream del modelo |
+| Stubs API | `anotar_prueba`, `juntar_suenos`, `puente_sueno`, `ver_fragua` |
+| Academia | Sin audio de sesión ni flujo rico de la web |
+| Plata | `tesoro_firmar` firma y no mueve plata |
+| Redes | Voto y órdenes locales; no publica en X/Mastodon |
+| Explorar | Genérico + Firecrawl; faltan exploradores especializados |
+| YouTube cola | Siempre “sin transcripción todavía” |
+| Taller / Estudio | `producir` marca listo si hay ffmpeg; sin montaje/capas |
+| Directo | Sesión y notas; sin captura de pantalla/mic |
+| Google | Por Chrome; `gmail_*` no envían/borran nativo |
+| Telegram | El núcleo no escucha el bot (lo atiende la app 1.0) |
+| MCP propio | Solo lectura chica; el catálogo grande está en `api` |
+| Embeddings | `vectorizar` es bolsa de palabras |
+| Fragua aplicar | Rechaza a propósito |
+| Takeout / encargos / nube | Ausentes o parciales |
+
+## Orden
+
+Vínculos (Grok + Chrome) → NaN el 1-dic → decidir si la superficie es CLI+Godot o HTTP estilo engine → un órgano fino por vez → media (YouTube/Taller/Directo) → migración y encargos cuando toque.
