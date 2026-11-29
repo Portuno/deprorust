@@ -6,6 +6,12 @@
 
 ## Log
 
+### 2026-11-29 23:35
+
+**Pedido.** Qué falta para seguir con todas las features de Deprocast web.
+**Hecho.** Inventario: `PENDIENTES`/`STATUS` viejos frente a `organos`+`api` ya vivos; bloqueos de vínculos (Grok, Chrome); huecos de producto (streaming NaN, herramientas chicas, HTTP estrecho, cara vs menú web).
+**Cambios.** —
+
 ### 2026-11-29 23:28
 
 **Pedido.** (sigue) Empujar a Portuno/deprorust y dejar el remoto.
